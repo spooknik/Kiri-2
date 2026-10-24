@@ -11,6 +11,9 @@
  */
 import { cache } from "react";
 import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { REQUEST_PATH_HEADER, signInPath } from "./public-paths";
+import { safeNext } from "./safe-next";
 import { auth } from "./server";
 import type { SessionUser, UserRole } from "./types";
 
@@ -84,4 +87,19 @@ export async function requireUser(): Promise<SessionUser> {
     throw new UnauthorizedError();
   }
   return user;
+}
+
+/**
+ * For pages and layouts: like {@link requireUser}, but a signed-out visitor is
+ * redirected to sign-in instead of hitting the error page.
+ *
+ * The proxy only checks that a session cookie is present. A stale one (the
+ * session expired, was revoked by a password reset, or the database was
+ * recreated) passes the proxy, so the page itself has to send the visitor on.
+ */
+export async function requirePageUser(): Promise<SessionUser> {
+  const user = await getCurrentUser();
+  if (user) return user;
+  const next = safeNext((await headers()).get(REQUEST_PATH_HEADER));
+  redirect(signInPath(next, process.env.AUTH_CF_ACCESS === "1"));
 }

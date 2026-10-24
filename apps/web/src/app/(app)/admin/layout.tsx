@@ -1,11 +1,11 @@
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { AdminNav } from "@/components/admin/admin-nav";
-import { requireUser } from "@/lib/auth/session";
+import { requirePageUser } from "@/lib/auth/session";
 
 /** Gates the whole /admin subtree to admins and renders the section sub-nav. */
 export default async function AdminLayout({ children }: { children: ReactNode }) {
-  const user = await requireUser();
+  const user = await requirePageUser();
   if (user.role !== "admin") {
     notFound();
   }

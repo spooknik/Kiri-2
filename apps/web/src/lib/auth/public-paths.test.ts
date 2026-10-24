@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isApiPath, isPublicPath, normalizePathname } from "./public-paths";
+import { isApiPath, isPublicPath, normalizePathname, signInPath } from "./public-paths";
 
 describe("normalizePathname", () => {
   it("drops the query string and trailing slashes", () => {
@@ -77,5 +77,17 @@ describe("isApiPath", () => {
     expect(isApiPath("/api")).toBe(true);
     expect(isApiPath("/apiary")).toBe(false);
     expect(isApiPath("/read")).toBe(false);
+  });
+});
+
+describe("signInPath", () => {
+  it("sends visitors to the login page with an encoded next", () => {
+    expect(signInPath("/series/abc?tab=chapters", false)).toBe(
+      "/login?next=%2Fseries%2Fabc%3Ftab%3Dchapters",
+    );
+  });
+
+  it("sends visitors to the Cloudflare Access bridge when enabled", () => {
+    expect(signInPath("/", true)).toBe("/api/auth/cf?next=%2F");
   });
 });

@@ -53,3 +53,20 @@ export function isApiPath(pathname: string): boolean {
   const path = normalizePathname(pathname);
   return path === "/api" || path.startsWith("/api/");
 }
+
+/**
+ * Request header the proxy sets to the path (plus query) being requested, so a
+ * server component can send a signed-out visitor back to the same page after
+ * sign-in. The proxy always overwrites it on gated routes; readers still pass
+ * it through `safeNext` because it arrives on a request.
+ */
+export const REQUEST_PATH_HEADER = "x-kiri-request-path";
+
+/**
+ * Where a signed-out visitor is sent: the Cloudflare Access bridge when that is
+ * enabled, the login page otherwise. `next` must already be a safe path.
+ */
+export function signInPath(next: string, cloudflare: boolean): string {
+  const encoded = encodeURIComponent(next);
+  return cloudflare ? `/api/auth/cf?next=${encoded}` : `/login?next=${encoded}`;
+}

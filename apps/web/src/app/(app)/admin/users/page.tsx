@@ -1,7 +1,7 @@
 import { UsersTable } from "@/components/admin/users-table";
-import { requireUser } from "@/lib/auth/session";
+import { requirePageUser } from "@/lib/auth/session";
 
 export default async function AdminUsersPage() {
-  const user = await requireUser();
+  const user = await requirePageUser();
   return <UsersTable currentUserId={user.id} />;
 }

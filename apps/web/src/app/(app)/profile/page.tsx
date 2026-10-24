@@ -1,7 +1,7 @@
 import { ProfileView } from "@/components/profile/profile-view";
-import { requireUser } from "@/lib/auth/session";
+import { requirePageUser } from "@/lib/auth/session";
 
 export default async function ProfilePage() {
-  await requireUser();
+  await requirePageUser();
   return <ProfileView />;
 }

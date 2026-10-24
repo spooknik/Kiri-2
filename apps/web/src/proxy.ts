@@ -10,7 +10,12 @@
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
-import { isApiPath, isPublicPath } from "@/lib/auth/public-paths";
+import {
+  isApiPath,
+  isPublicPath,
+  REQUEST_PATH_HEADER,
+  signInPath,
+} from "@/lib/auth/public-paths";
 
 export const config = {
   // Static assets and the image optimizer never need gating; everything else
@@ -24,7 +29,12 @@ export default function proxy(request: NextRequest): NextResponse {
     return NextResponse.next();
   }
   if (getSessionCookie(request)) {
-    return NextResponse.next();
+    // The cookie may still be stale (expired, revoked, or from a wiped
+    // database). Pages that find no session redirect to sign-in themselves
+    // and use this header to come back here afterwards.
+    const requestHeaders = new Headers(request.headers);
+    requestHeaders.set(REQUEST_PATH_HEADER, `${pathname}${search}`);
+    return NextResponse.next({ request: { headers: requestHeaders } });
   }
 
   if (isApiPath(pathname)) {
@@ -43,10 +53,6 @@ export default function proxy(request: NextRequest): NextResponse {
     );
   }
 
-  const next = `${pathname}${search}`;
-  const cloudflare = process.env.AUTH_CF_ACCESS === "1";
-  const target = cloudflare
-    ? `/api/auth/cf?next=${encodeURIComponent(next)}`
-    : `/login?next=${encodeURIComponent(next)}`;
+  const target = signInPath(`${pathname}${search}`, process.env.AUTH_CF_ACCESS === "1");
   return NextResponse.redirect(new URL(target, request.nextUrl.origin));
 }

@@ -15,7 +15,7 @@
  * The reader mounts `renderPageOverlay(page)` inside each page container and
  * `panel` next to its dialogs.
  */
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import type { NotePin } from "@/components/notes/note-composer";
 import { NotesPanel, type NotesScope } from "@/components/notes/notes-panel";
@@ -37,6 +37,9 @@ export interface ReaderNotesParams {
 export interface ReaderNotes {
   /** True while the panel is on screen (the reader keeps its chrome up). */
   open: boolean;
+  /** True while a pinned note's compact speech bubble is open on the page. */
+  bubbleOpen: boolean;
+  dismissBubble: () => void;
   toggle: () => void;
   /** Notes anchored to the page the reader is on, for the top-bar badge. */
   currentPageCount: number;
@@ -60,6 +63,7 @@ export function useReaderNotes({
   const [scope, setScope] = useState<NotesScope>("page");
   const [panelPage, setPanelPage] = useState<number | null>(null);
   const [focusNoteId, setFocusNoteId] = useState<string | null>(linkedNoteId);
+  const [activeBubbleNoteId, setActiveBubbleNoteId] = useState<string | null>(null);
   const [pinMode, setPinMode] = useState(false);
   const [draftPin, setDraftPin] = useState<NotePin | null>(null);
 
@@ -69,16 +73,29 @@ export function useReaderNotes({
 
   // The panel follows the reader: turning the page moves it back onto the page
   // you are looking at, unless you opened it from a marker on another one.
-  // Derived during render rather than in an effect, so the panel never paints
-  // one frame pointing at the page you just left.
+  // Also dismiss any open pin speech bubble when navigating to another page.
   const [readerAt, setReaderAt] = useState({ pageNumber, chapterId });
   if (readerAt.pageNumber !== pageNumber || readerAt.chapterId !== chapterId) {
     setReaderAt({ pageNumber, chapterId });
     if (panelPage !== null) setPanelPage(null);
+    if (activeBubbleNoteId !== null) setActiveBubbleNoteId(null);
   }
+
+  // Dismiss an open pin bubble on any tap/click outside the pin and bubble
+  // (both call stopPropagation on pointerdown).
+  useEffect(() => {
+    if (activeBubbleNoteId === null) return;
+    const onPointerDown = () => setActiveBubbleNoteId(null);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [activeBubbleNoteId]);
 
   const effectivePage = panelPage ?? pageNumber;
   const currentPageCount = pageCounts[String(pageNumber)] ?? 0;
+
+  const dismissBubble = useCallback(() => {
+    setActiveBubbleNoteId(null);
+  }, []);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -88,6 +105,7 @@ export function useReaderNotes({
   }, []);
 
   const toggle = useCallback(() => {
+    setActiveBubbleNoteId(null);
     setOpen((value) => {
       if (value) {
         setPinMode(false);
@@ -97,7 +115,12 @@ export function useReaderNotes({
     });
   }, []);
 
+  const togglePin = useCallback((note: NoteView) => {
+    setActiveBubbleNoteId((current) => (current === note.id ? null : note.id));
+  }, []);
+
   const openNote = useCallback((note: NoteView) => {
+    setActiveBubbleNoteId(null);
     setPanelPage(note.pageIndex);
     setScope(note.pageIndex === null ? "chapter" : "page");
     setFocusNoteId(note.id);
@@ -105,6 +128,7 @@ export function useReaderNotes({
   }, []);
 
   const openPage = useCallback((page: number) => {
+    setActiveBubbleNoteId(null);
     setPanelPage(page);
     setScope("page");
     setFocusNoteId(null);
@@ -124,11 +148,25 @@ export function useReaderNotes({
         pinMode={pinMode && page.index === effectivePage}
         draftPin={page.index === effectivePage ? draftPin : null}
         onPlacePin={placePin}
+        activeNoteId={activeBubbleNoteId}
+        onTogglePin={togglePin}
+        onCloseBubble={dismissBubble}
         onOpenNote={openNote}
         onOpenPage={openPage}
       />
     ),
-    [notes, pinMode, effectivePage, draftPin, placePin, openNote, openPage],
+    [
+      notes,
+      pinMode,
+      effectivePage,
+      draftPin,
+      placePin,
+      activeBubbleNoteId,
+      togglePin,
+      dismissBubble,
+      openNote,
+      openPage,
+    ],
   );
 
   const panel =
@@ -151,5 +189,13 @@ export function useReaderNotes({
       />
     ) : null;
 
-  return { open, toggle, currentPageCount, renderPageOverlay, panel };
+  return {
+    open,
+    bubbleOpen: activeBubbleNoteId !== null,
+    dismissBubble,
+    toggle,
+    currentPageCount,
+    renderPageOverlay,
+    panel,
+  };
 }

@@ -267,15 +267,39 @@ function ReaderSurface({ route }: { route: ReaderRouteParams }) {
 
   // --- keyboard ------------------------------------------------------------
 
-  const handlers = useRef({ advance, jumpToPage, goToPrevChapter, goToNextChapter, exitToSeries });
+  const handlers = useRef({
+    advance,
+    jumpToPage,
+    goToPrevChapter,
+    goToNextChapter,
+    exitToSeries,
+    dismissBubble: notes.dismissBubble,
+  });
   useEffect(() => {
-    handlers.current = { advance, jumpToPage, goToPrevChapter, goToNextChapter, exitToSeries };
-  }, [advance, jumpToPage, goToPrevChapter, goToNextChapter, exitToSeries]);
+    handlers.current = {
+      advance,
+      jumpToPage,
+      goToPrevChapter,
+      goToNextChapter,
+      exitToSeries,
+      dismissBubble: notes.dismissBubble,
+    };
+  }, [advance, jumpToPage, goToPrevChapter, goToNextChapter, exitToSeries, notes.dismissBubble]);
 
-  const keyContext = useRef({ direction: prefs.direction, pageCount, dialogOpen });
+  const keyContext = useRef({
+    direction: prefs.direction,
+    pageCount,
+    dialogOpen,
+    bubbleOpen: notes.bubbleOpen,
+  });
   useEffect(() => {
-    keyContext.current = { direction: prefs.direction, pageCount, dialogOpen };
-  }, [prefs.direction, pageCount, dialogOpen]);
+    keyContext.current = {
+      direction: prefs.direction,
+      pageCount,
+      dialogOpen,
+      bubbleOpen: notes.bubbleOpen,
+    };
+  }, [prefs.direction, pageCount, dialogOpen, notes.bubbleOpen]);
 
   const setPrefs = reader.setPrefs;
   const prefsRef = useRef(prefs);
@@ -295,7 +319,12 @@ function ReaderSurface({ route }: { route: ReaderRouteParams }) {
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
-      const { direction, pageCount: count, dialogOpen: hasDialog } = keyContext.current;
+      const {
+        direction,
+        pageCount: count,
+        dialogOpen: hasDialog,
+        bubbleOpen: hasBubble,
+      } = keyContext.current;
       // Dialogs are native <dialog>s and handle their own Escape/arrow keys.
       if (hasDialog && event.key !== "Escape") return;
 
@@ -347,6 +376,10 @@ function ReaderSurface({ route }: { route: ReaderRouteParams }) {
         case "Escape":
           if (hasDialog) return;
           event.preventDefault();
+          if (hasBubble) {
+            handlers.current.dismissBubble();
+            return;
+          }
           handlers.current.exitToSeries();
           break;
         default:

@@ -19,12 +19,20 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { MapPin, MessageSquare } from "lucide-react";
 import type { NotePin } from "@/components/notes/note-composer";
+import { PinBubble } from "@/components/notes/pin-bubble";
+import { cn } from "@/lib/cn";
 import type { NoteView } from "@/lib/contracts/notes";
 
 export interface NoteMarkersProps {
   /** Top-level notes anchored to this page. */
   notes: NoteView[];
+  /** Opens the full Notes panel focused on this note (used by bubble escalation and fallback). */
   onOpenNote: (note: NoteView) => void;
+  /** Tapping a pin toggles its compact floating speech bubble instead of opening the full dialog. */
+  onTogglePin?: (note: NoteView) => void;
+  /** Currently expanded pin bubble id, if any. */
+  activeNoteId?: string | null;
+  onCloseBubble?: () => void;
   /** Tapping the page badge opens the panel for this page. */
   onOpenPage: () => void;
   /** True while the composer is waiting for a pin. */
@@ -47,6 +55,9 @@ function stop(event: ReactPointerEvent): void {
 export function NoteMarkers({
   notes,
   onOpenNote,
+  onTogglePin,
+  activeNoteId = null,
+  onCloseBubble,
   onOpenPage,
   pinMode = false,
   onPlacePin,
@@ -54,27 +65,49 @@ export function NoteMarkers({
 }: NoteMarkersProps) {
   const pinned = notes.filter((note) => note.pinX !== null && note.pinY !== null);
   const unpinned = notes.length - pinned.length;
+  const activePinned =
+    !pinMode && activeNoteId ? (pinned.find((note) => note.id === activeNoteId) ?? null) : null;
 
   return (
     <div className="pointer-events-none absolute inset-0" data-testid="note-markers">
-      {pinned.map((note, index) => (
-        <button
-          key={note.id}
-          type="button"
-          data-testid="note-pin"
-          aria-label={`Note by ${note.author.displayName}`}
-          style={{ left: `${(note.pinX ?? 0) * 100}%`, top: `${(note.pinY ?? 0) * 100}%` }}
-          onPointerDown={stop}
-          onPointerUp={stop}
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpenNote(note);
-          }}
-          className="focus-ring pointer-events-auto absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/70 bg-primary text-[11px] font-semibold text-white shadow-md"
-        >
-          {index + 1}
-        </button>
-      ))}
+      {pinned.map((note, index) => {
+        const isActive = activePinned?.id === note.id;
+        return (
+          <button
+            key={note.id}
+            type="button"
+            data-testid="note-pin"
+            aria-label={`Note by ${note.author.displayName}`}
+            aria-expanded={onTogglePin ? isActive : undefined}
+            style={{ left: `${(note.pinX ?? 0) * 100}%`, top: `${(note.pinY ?? 0) * 100}%` }}
+            onPointerDown={stop}
+            onPointerUp={stop}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (onTogglePin) {
+                onTogglePin(note);
+              } else {
+                onOpenNote(note);
+              }
+            }}
+            className={cn(
+              "focus-ring pointer-events-auto absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/70 bg-primary text-[11px] font-semibold text-white shadow-md transition-transform",
+              isActive && "z-20 scale-110 ring-2 ring-white ring-offset-2 ring-offset-black/40",
+            )}
+          >
+            {index + 1}
+          </button>
+        );
+      })}
+
+      {activePinned ? (
+        <PinBubble
+          key={activePinned.id}
+          note={activePinned}
+          onClose={() => onCloseBubble?.()}
+          onOpenThread={onOpenNote}
+        />
+      ) : null}
 
       {draftPin ? (
         <span

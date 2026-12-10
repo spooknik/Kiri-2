@@ -23,6 +23,10 @@ export interface NotesLayerProps {
   pinMode: boolean;
   draftPin: NotePin | null;
   onPlacePin: (pin: NotePin) => void;
+  /** Note id whose pin speech bubble is currently expanded, if any. */
+  activeNoteId?: string | null;
+  onTogglePin?: (note: NoteView) => void;
+  onCloseBubble?: () => void;
   onOpenNote: (note: NoteView) => void;
   onOpenPage: (pageIndex: number) => void;
 }
@@ -33,6 +37,9 @@ export function NotesLayer({
   pinMode,
   draftPin,
   onPlacePin,
+  activeNoteId,
+  onTogglePin,
+  onCloseBubble,
   onOpenNote,
   onOpenPage,
 }: NotesLayerProps) {
@@ -45,6 +52,9 @@ export function NotesLayer({
       pinMode={pinMode}
       draftPin={draftPin}
       onPlacePin={onPlacePin}
+      activeNoteId={activeNoteId}
+      onTogglePin={onTogglePin}
+      onCloseBubble={onCloseBubble}
       onOpenNote={onOpenNote}
       onOpenPage={() => onOpenPage(pageIndex)}
     />

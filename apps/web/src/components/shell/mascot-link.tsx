@@ -5,17 +5,7 @@ import { useToast } from "@/components/ui";
 import { useProfile, useUpdateProfile } from "@/hooks/use-profile";
 import { cn } from "@/lib/cn";
 import { AppLink } from "./app-link";
-
-// Both mascots are padded to exactly 12 chars wide x 4 lines tall (padded in
-// code, since editors strip trailing spaces) so swapping them never shifts the
-// header. Ported from Kiri v1's `AppHeader`, including its "spicy mode"
-// long-press toggle.
-function mascot(lines: string[]): string {
-  return lines.map((line) => line.padEnd(12)).join("\n");
-}
-
-const NORMAL_MASCOT = mascot(["    o  o", '  ( "--" )', " ( >____< )", "  ^^    ^^"]);
-const SPICY_MASCOT = mascot(["  ~ @  @ ~", ' ~( "--" )~', " ( >____< )", "  ~^ ~~ ^~"]);
+import { PixelFrog } from "./pixel-frog";
 
 const LONG_PRESS_MS = 600;
 
@@ -88,7 +78,7 @@ export function MascotLink({ subtitle }: MascotLinkProps) {
   return (
     <AppLink
       href="/"
-      className="focus-ring flex min-w-0 select-none items-center gap-3 rounded-md"
+      className="focus-ring group flex min-w-0 select-none items-center gap-2.5 rounded-md"
       aria-label="Kiri home"
       onClick={handleClick}
       onPointerDown={startPress}
@@ -98,21 +88,26 @@ export function MascotLink({ subtitle }: MascotLinkProps) {
       onContextMenu={(event) => event.preventDefault()}
       style={{ WebkitTouchCallout: "none" }}
     >
-      <pre
+      <span
         className={cn(
-          "leading-none text-[10px] transition-colors",
-          spicy ? "text-danger" : "text-primary",
+          "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-all duration-150 group-hover:-translate-y-0.5 group-active:scale-95",
+          spicy
+            ? "border-danger/40 bg-danger-light shadow-sm shadow-danger/20"
+            : "border-card-border bg-surface-2/80",
         )}
-        aria-hidden="true"
-        style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
       >
-        {spicy ? SPICY_MASCOT : NORMAL_MASCOT}
-      </pre>
+        <PixelFrog spicy={spicy} className="h-9 w-9" />
+      </span>
       <span className="min-w-0">
         <span className="block text-lg font-bold leading-tight tracking-tight text-foreground">
           Kiri
         </span>
-        <span className="block truncate text-[11px] leading-tight text-muted">
+        <span
+          className={cn(
+            "block truncate text-[11px] leading-tight transition-colors",
+            spicy ? "font-medium text-danger" : "text-muted",
+          )}
+        >
           {spicy ? "🌶️ Spicy mode" : subtitle}
         </span>
       </span>

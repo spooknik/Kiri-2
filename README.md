@@ -82,7 +82,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 ```
 
 `--build` builds the image locally; once a tagged image is published, drop it
-(or set `KIRI_IMAGE`) to pull `ghcr.io/spooknik/kiri` instead. The full guide
+(or set `KIRI_IMAGE`) to pull `ghcr.io/spooknik/kiri-2` instead. The full guide
 — every environment variable, reverse proxy notes, Cloudflare Access,
 plugins, backups — is in **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 

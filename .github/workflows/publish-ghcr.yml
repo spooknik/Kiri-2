@@ -37,7 +37,8 @@ jobs:
         shell: bash
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          echo "name=ghcr.io/${owner}/kiri" >> "$GITHUB_OUTPUT"
+          repo="${GITHUB_REPOSITORY#*/}"
+          echo "name=ghcr.io/${owner}/${repo,,}" >> "$GITHUB_OUTPUT"
 
       - name: Determine app version
         id: version

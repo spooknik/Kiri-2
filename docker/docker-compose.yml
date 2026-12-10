@@ -5,7 +5,7 @@
 #   docker compose -f docker/docker-compose.yml up -d --build
 #
 # `--build` builds the image locally from the repo root (`context: ..`) using
-# docker/Dockerfile; drop it to pull the published ghcr.io/spooknik/kiri image
+# docker/Dockerfile; drop it to pull the published ghcr.io/spooknik/kiri-2 image
 # instead, or set KIRI_IMAGE to pin a specific tag (see docker/.env.example).
 # `build.target` is pinned to `runner` on purpose: the Dockerfile's `browser`
 # stage (Playwright + Chromium) is declared AFTER `runner` so it can build
@@ -34,7 +34,7 @@ services:
       retries: 10
 
   app:
-    image: "${KIRI_IMAGE:-ghcr.io/spooknik/kiri:latest}"
+    image: "${KIRI_IMAGE:-ghcr.io/spooknik/kiri-2:latest}"
     build:
       context: ..
       dockerfile: docker/Dockerfile

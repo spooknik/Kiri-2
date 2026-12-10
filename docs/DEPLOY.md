@@ -29,7 +29,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 `--build` builds the image locally from the repo root using `docker/Dockerfile`.
 Once a tagged image is published, drop `--build` (or set `KIRI_IMAGE` in
-`docker/.env`) to pull `ghcr.io/spooknik/kiri` instead. Check status and logs:
+`docker/.env`) to pull `ghcr.io/spooknik/kiri-2` instead. Check status and logs:
 
 ```bash
 docker compose -f docker/docker-compose.yml ps
@@ -147,7 +147,7 @@ includes; if it's ever missing, use an HTTPS zip URL or an upload instead.
 
 ### The `-browser` image variant
 
-The default image (`ghcr.io/spooknik/kiri:latest`) has no browser in it —
+The default image (`ghcr.io/spooknik/kiri-2:latest`) has no browser in it —
 content-source plugins that only need plain HTTP work out of the box.
 Plugins that declare the `browser` capability (they drive a headless
 Chromium via Playwright, e.g. for JS-heavy or anti-bot sites) need the
@@ -155,8 +155,8 @@ Chromium via Playwright, e.g. for JS-heavy or anti-bot sites) need the
 
 ```bash
 # docker/.env
-KIRI_IMAGE=ghcr.io/spooknik/kiri:latest-browser
-# or pin a release: ghcr.io/spooknik/kiri:v2.0.0-browser
+KIRI_IMAGE=ghcr.io/spooknik/kiri-2:latest-browser
+# or pin a release: ghcr.io/spooknik/kiri-2:v2.0.0-browser
 ```
 
 ```bash

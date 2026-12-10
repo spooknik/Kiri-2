@@ -4,6 +4,18 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.3 (2026-12-10)
+
+### UI & Reader
+
+- Refreshed the header frog mascot with a crisp 16×16 retro pixel-art inline
+  SVG frog (with a flaming red pixel frog variant when long-pressing into Spicy
+  mode).
+- Tapping a pinned note marker in the reader now opens a compact floating
+  speech bubble anchored to the pin (with inline spoiler reveal and one-tap
+  escalation to the full Notes panel for replying or editing) instead of
+  immediately covering the page with the full Notes dialog.
+
 ## 2.0.0-alpha.2 (2026-12-10)
 
 ### Security & Auth

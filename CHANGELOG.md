@@ -4,6 +4,46 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.2 (2026-12-10)
+
+### Security & Auth
+
+- Hardened authentication, authorization, and session handling: fresh DB
+  re-verification on admin routes, advisory-locked first-admin creation and
+  last-admin protection, atomic invite redemption and expiry checks,
+  Cloudflare Access provisioning fixes, replay protection on CLI password
+  reset, SSR redirect on expired sessions, and strict `AUTH_TRUST_PROXY`
+  rate-limit IP handling.
+- Hardened SSRF and network boundaries (`safe-fetch` IPv6 private/translation
+  ranges, cross-origin redirect header stripping, oversized body cancellation),
+  restricted `PRIVATE` series visibility changes to the creator, masked private
+  series in bulk endpoints, and restricted `V1_IMPORT` jobs to admins.
+- Upgraded `next` (16.5.1), `better-auth` (1.7.30), `sharp` (0.35.6), and `zod`
+  (4.6.7) to resolve dependency advisories.
+
+### Plugins, Jobs & Content
+
+- Defaulted `KIRI_PLUGIN_SANDBOX` to `on` (removing child-stderr-triggered
+  unsandboxed retries), hardened plugin zip extraction and symlink/path checks,
+  and enforced per-series `CUSTOM` auto-sync and `jobLogRetentionDays`.
+- Fixed PDF import standalone bundling (`pdf.worker.mjs`), duplicate handling,
+  failure cleanup, and upload session completion concurrency.
+- Preserved manual and PDF chapters across plugin syncs in `@kiri/source-sdk`,
+  skipped re-downloading cached pages, fixed MangaDex, MangaFire, and
+  WeebCentral scrapers, and hardened the Kiri 1.x importer against crash-resume
+  and per-series failures.
+- Added missing foreign-key indexes (`0002_fk_indexes`).
+
+### Frontend, Offline & Extension
+
+- Fixed offline download delete-vs-active-run race, suppressed the false
+  service-worker update toast on first install, and bypassed sync-queue backoff
+  on manual "Sync now" and `online` events.
+- Fixed reader zoom reset across chapters and pointer cancellations, bounded
+  image preloading, routed chapter-read toggles through the offline transport,
+  fixed notes reply counts and spoiler retries, and improved auth form error
+  handling and browser-extension capture serialization.
+
 ## 2.0.0-alpha.1 (2026-09-30)
 
 ### Auth

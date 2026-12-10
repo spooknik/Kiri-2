@@ -19,6 +19,7 @@ import { ManifestError } from "@/lib/content/manifest";
 import { ingestManifest, type IngestResult } from "@/lib/content/ingest";
 import { ensureDir, libraryDir, resolveInside } from "@/lib/content/store";
 import { credentialForSource } from "@/lib/plugins/credentials";
+import { filterPluginSettings } from "@/lib/plugins/descriptor";
 import { getEnv } from "@/lib/env";
 import { JobFailure, type JobContext } from "@/lib/jobs/types";
 import { createNotifications } from "@/lib/notifications";
@@ -126,7 +127,10 @@ export async function runSourceSync(ctx: JobContext): Promise<SyncResult> {
   if (credential.origin !== "none") {
     ctx.log(`Using the ${credential.origin === "series" ? "series" : "plugin"} cookie`);
   }
-  const settings = readSourceConfig(source.configJson).settings;
+  const settings = filterPluginSettings(
+    plugin.descriptor,
+    readSourceConfig(source.configJson).settings,
+  );
   const appSettings = await readGlobalPluginSettings();
 
   const outputDir = libraryDir(config.seriesId);

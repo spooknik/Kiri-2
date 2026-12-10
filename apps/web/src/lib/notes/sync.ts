@@ -30,14 +30,17 @@ export async function applyNoteSyncOp(
     return { ok: false, error: `Invalid note: ${where}${first?.message ?? "unknown field"}` };
   }
 
+  const parsedAt = Date.parse(op.at);
+  const at = Number.isFinite(parsedAt) ? new Date(parsedAt) : undefined;
+
   try {
-    await upsertNote(user, op.noteId, parsed.data);
+    await upsertNote(user, op.noteId, parsed.data, at ? { at } : undefined);
     return { ok: true };
   } catch (error) {
     // A rejected replay must not fail the whole batch: the sync route reports
-    // it per op so the client can drop or retry that one write.
+    // it per op so the client can drop or retry that one write. Re-throw
+    // unexpected internal errors so sync/route.ts applies production masking.
     if (error instanceof ApiError) return { ok: false, error: error.message };
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: message };
+    throw error;
   }
 }

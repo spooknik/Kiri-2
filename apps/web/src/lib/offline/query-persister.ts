@@ -82,6 +82,16 @@ const idbStorage = {
   },
 };
 
+/** Remove the persisted TanStack Query snapshot from IndexedDB (sign-out / user switch). */
+export async function clearPersistedQueryCache(): Promise<void> {
+  if (typeof window === "undefined" || typeof indexedDB === "undefined") return;
+  try {
+    await del("kiri-query-cache", getStore());
+  } catch {
+    // Best effort.
+  }
+}
+
 /**
  * Built once per client (in `Providers`). Returns null on the server and in
  * browsers without IndexedDB, and `PersistQueryClientProvider` is then simply

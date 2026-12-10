@@ -42,13 +42,16 @@ services:
       args:
         NEXT_PUBLIC_APP_VERSION: "${NEXT_PUBLIC_APP_VERSION:-}"
     restart: unless-stopped
+    init: true
     ports:
       - "${APP_PORT:-3000}:3000"
     environment:
       DATABASE_URL: "postgresql://kiri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in docker/.env}@db:5432/kiri?schema=public"
       APP_SECRET: "${APP_SECRET:?Set APP_SECRET in docker/.env — see docker/.env.example}"
+      APP_SECRET_PREVIOUS: "${APP_SECRET_PREVIOUS:-}"
       PUBLIC_URL: "${PUBLIC_URL:-http://localhost:3000}"
       DATA_ROOT: /data
+      AUTH_TRUST_PROXY: "${AUTH_TRUST_PROXY:-0}"
       AUTH_CF_ACCESS: "${AUTH_CF_ACCESS:-0}"
       CF_ACCESS_TEAM_DOMAIN: "${CF_ACCESS_TEAM_DOMAIN:-}"
       CF_ACCESS_AUD: "${CF_ACCESS_AUD:-}"

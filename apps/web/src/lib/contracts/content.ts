@@ -153,7 +153,13 @@ export type ImportKind = (typeof IMPORT_KINDS)[number];
 export const importChapterSchema = z.object({
   kind: z.enum(IMPORT_KINDS),
   /** One archive/pdf upload, or many image uploads in reading order. */
-  uploadIds: z.array(z.uuid()).min(1).max(500),
+  uploadIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(500)
+    .refine((ids) => new Set(ids).size === ids.length, {
+      message: "uploadIds must not contain duplicates",
+    }),
   title: z.string().trim().min(1).max(200),
   number: z.number().min(0).max(100_000).nullish(),
   volume: z.string().trim().max(40).nullish(),

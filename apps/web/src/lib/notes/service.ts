@@ -241,15 +241,36 @@ export function noteLink(note: {
 async function mentionCandidates(series: SeriesRow): Promise<MentionCandidate[]> {
   if (series.visibility === "PRIVATE") {
     return prisma.user.findMany({
-      where: { id: series.createdById },
+      where: { id: series.createdById, banned: false },
       select: { id: true, displayName: true },
     });
   }
   return prisma.user.findMany({
-    where: series.isAdult ? { OR: [{ showAdult: true }, { id: series.createdById }] } : {},
+    where: {
+      banned: false,
+      ...(series.isAdult ? { OR: [{ showAdult: true }, { id: series.createdById }] } : {}),
+    },
     select: { id: true, displayName: true },
     take: MENTION_CANDIDATE_LIMIT,
   });
+}
+
+const SPOILER_NOTIFICATION_MESSAGE = "Marked as spoiler — open to read.";
+
+async function notificationMessageFor(
+  recipientId: string,
+  series: SeriesRow,
+  row: NoteRow,
+  showSpoilers: boolean,
+): Promise<string> {
+  if (row.isSpoiler) return SPOILER_NOTIFICATION_MESSAGE;
+  if (!showSpoilers && row.chapterId !== null) {
+    const progress = await loadProgress(recipientId, series.id);
+    if (gate(row, { id: recipientId, showSpoilers }, progress)) {
+      return SPOILER_NOTIFICATION_MESSAGE;
+    }
+  }
+  return excerpt(row.body);
 }
 
 async function notifyAboutNewNote(
@@ -262,18 +283,35 @@ async function notifyAboutNewNote(
   const notified = new Set<string>([author.id]);
 
   if (parentAuthorId !== null && parentAuthorId !== author.id) {
-    notified.add(parentAuthorId);
-    await createNotifications({
-      userIds: [parentAuthorId],
-      type: "NOTE_REPLY",
-      title: `${author.displayName} replied to your note`,
-      message: excerpt(row.body),
-      link,
-      seriesId: series.id,
-      noteId: row.id,
-      // One notification per reply, however often the write is replayed.
-      dedupeKey: `note-reply:${row.id}`,
+    const parentAuthor = await prisma.user.findUnique({
+      where: { id: parentAuthorId },
+      select: { id: true, banned: true, showAdult: true, showSpoilers: true },
     });
+    const canSeeSeries =
+      parentAuthor &&
+      !parentAuthor.banned &&
+      (series.createdById === parentAuthor.id ||
+        (series.visibility !== "PRIVATE" && (!series.isAdult || parentAuthor.showAdult)));
+    if (canSeeSeries) {
+      notified.add(parentAuthorId);
+      const message = await notificationMessageFor(
+        parentAuthorId,
+        series,
+        row,
+        parentAuthor.showSpoilers,
+      );
+      await createNotifications({
+        userIds: [parentAuthorId],
+        type: "NOTE_REPLY",
+        title: `${author.displayName} replied to your note`,
+        message,
+        link,
+        seriesId: series.id,
+        noteId: row.id,
+        // One notification per reply, however often the write is replayed.
+        dedupeKey: `note-reply:${row.id}`,
+      });
+    }
   }
 
   const mentioned = findMentions(row.body, await mentionCandidates(series)).filter(
@@ -281,16 +319,23 @@ async function notifyAboutNewNote(
   );
   if (mentioned.length === 0) return;
 
-  await createNotifications({
-    userIds: mentioned,
-    type: "NOTE_MENTION",
-    title: `${author.displayName} mentioned you in ${series.title}`,
-    message: excerpt(row.body),
-    link,
-    seriesId: series.id,
-    noteId: row.id,
-    dedupeKey: `note-mention:${row.id}`,
+  const recipientRows = await prisma.user.findMany({
+    where: { id: { in: mentioned }, banned: false },
+    select: { id: true, showSpoilers: true },
   });
+  for (const recipient of recipientRows) {
+    const message = await notificationMessageFor(recipient.id, series, row, recipient.showSpoilers);
+    await createNotifications({
+      userIds: [recipient.id],
+      type: "NOTE_MENTION",
+      title: `${author.displayName} mentioned you in ${series.title}`,
+      message,
+      link,
+      seriesId: series.id,
+      noteId: row.id,
+      dedupeKey: `note-mention:${row.id}`,
+    });
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -319,12 +364,20 @@ export async function upsertNote(
   user: SessionUser,
   noteId: string,
   input: UpsertNoteInput,
+  options?: { at?: Date },
 ): Promise<UpsertNoteResult> {
   const series = await loadViewableSeries(user, input.seriesId);
 
   const existing = await prisma.note.findUnique({
     where: { id: noteId },
-    select: { id: true, userId: true, seriesId: true, body: true, deletedAt: true },
+    select: {
+      id: true,
+      userId: true,
+      seriesId: true,
+      body: true,
+      deletedAt: true,
+      updatedAt: true,
+    },
   });
 
   if (existing) {
@@ -337,13 +390,21 @@ export async function upsertNote(
     if (existing.deletedAt !== null) {
       throw conflict("That note was deleted");
     }
+    if (options?.at && existing.updatedAt.getTime() > options.at.getTime()) {
+      // Stale offline replay: preserve newer server state.
+      const current = await prisma.note.findUniqueOrThrow({
+        where: { id: noteId },
+        select: noteSelect,
+      });
+      return { note: await viewFor(user, current), created: false };
+    }
     const updated = await prisma.note.update({
       where: { id: noteId },
       data: {
         body: input.body,
         isSpoiler: input.isSpoiler,
         // A replay of the identical body is not an edit.
-        ...(existing.body === input.body ? {} : { editedAt: new Date() }),
+        ...(existing.body === input.body ? {} : { editedAt: options?.at ?? new Date() }),
       },
       select: noteSelect,
     });
@@ -394,10 +455,18 @@ export async function upsertNote(
     });
   } catch (error) {
     // Two replays of the same offline op racing each other: the loser reads
-    // the winner's row instead of failing.
+    // the winner's row instead of failing — ONLY if it belongs to the same
+    // author and series (preventing cross-user/private-series leakage on UUID
+    // collisions).
     if (isUniqueViolation(error)) {
       const row = await prisma.note.findUnique({ where: { id: noteId }, select: noteSelect });
-      if (row) return { note: await viewFor(user, row), created: false };
+      if (!row || row.userId !== user.id) {
+        throw forbidden("Only the author can change this note");
+      }
+      if (row.seriesId !== input.seriesId) {
+        throw conflict("That note id already belongs to another series");
+      }
+      return { note: await viewFor(user, row), created: false };
     }
     throw error;
   }

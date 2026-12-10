@@ -51,21 +51,53 @@ function normalizeRole(role: string | null | undefined): UserRole {
   return role === "admin" ? "admin" : "member";
 }
 
+/** True when the user has an active (non-expired) ban. */
+export function isUserBanned(user: {
+  banned?: boolean | null;
+  banExpires?: Date | string | null;
+}): boolean {
+  if (!user.banned) return false;
+  if (!user.banExpires) return true;
+  const expiresAt = user.banExpires instanceof Date ? user.banExpires : new Date(user.banExpires);
+  return Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() > Date.now();
+}
+
 /**
  * Resolve the session from an explicit header set. Used by `getCurrentUser`
  * and by anything holding a `Request` (route handler tests, the proxy's
  * server-side counterparts).
  */
-export async function getUserFromHeaders(requestHeaders: Headers): Promise<SessionUser | null> {
-  const result = await auth.api.getSession({ headers: requestHeaders });
+export async function getUserFromHeaders(
+  requestHeaders: Headers,
+  options?: { disableCookieCache?: boolean },
+): Promise<SessionUser | null> {
+  const result = await auth.api.getSession({
+    headers: requestHeaders,
+    ...(options?.disableCookieCache ? { query: { disableCookieCache: true } } : {}),
+  });
   if (!result?.user) return null;
+  if (isUserBanned(result.user)) return null;
   return toSessionUser(result.user);
 }
 
-/** Resolve the current user from the request's session cookie, or null. */
-export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
+const getCachedUser = cache(async (): Promise<SessionUser | null> => {
   return getUserFromHeaders(await headers());
 });
+
+const getUncachedUser = cache(async (): Promise<SessionUser | null> => {
+  return getUserFromHeaders(await headers(), { disableCookieCache: true });
+});
+
+/**
+ * Resolve the current user from the request's session cookie, or null.
+ * Pass `{ disableCookieCache: true }` on admin routes so role demotions and
+ * bans take effect immediately instead of after the 60 s cookie-cache TTL.
+ */
+export async function getCurrentUser(options?: {
+  disableCookieCache?: boolean;
+}): Promise<SessionUser | null> {
+  return options?.disableCookieCache ? getUncachedUser() : getCachedUser();
+}
 
 /**
  * Re-read the session from the database and rewrite the 60 s cookie cache

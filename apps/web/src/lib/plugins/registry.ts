@@ -27,6 +27,7 @@ import {
   readDescriptor,
   type LoadedDescriptor,
 } from "@/lib/plugins/descriptor";
+import { isSdkLinkCurrent, linkSdk } from "@/lib/plugins/sdk-link";
 import { toPluginView } from "@/lib/plugins/serialize";
 import { prisma } from "@/lib/prisma";
 
@@ -193,6 +194,11 @@ export async function scanPlugins(): Promise<ScanResult> {
     const dir = resolveInside(root, name);
     try {
       const loaded = await readDescriptor(dir);
+      // Repair dangling symlinks after container upgrades and link the SDK
+      // for drop-in plugins placed directly in DATA_ROOT/plugins.
+      if (!isSdkLinkCurrent(dir)) {
+        await linkSdk(dir);
+      }
       const { created, changed } = await upsertPluginRow(loaded);
       seen.add(loaded.descriptor.id);
       result.ok += 1;

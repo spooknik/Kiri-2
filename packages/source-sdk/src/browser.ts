@@ -12,6 +12,9 @@
  * plugin actually calls one of these functions, and a missing install produces
  * a clear `INTERNAL` error instead of a module-resolution stack trace.
  */
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { PluginError } from "./errors.js";
 
 /* Structural types — the SDK never imports Playwright's own types, so it stays
@@ -100,7 +103,25 @@ export function parseCookieHeader(header: string, url: string): PlaywrightCookie
   return cookies;
 }
 
-async function loadPlaywright(): Promise<PlaywrightModule> {
+async function loadPlaywright(
+  env: Record<string, string | undefined> = process.env,
+): Promise<PlaywrightModule> {
+  // When `@kiri/source-sdk` is symlinked from `/app/sdk/<version>` into
+  // `/data/plugins/<id>/node_modules/@kiri/source-sdk`, Node ESM resolves bare
+  // specifiers from the symlink realpath (`/app/sdk/<version>`) rather than
+  // the plugin's own `node_modules`. Resolve from `KIRI_PLUGIN_DIR` first so
+  // browser-capable plugins find their own installed `playwright` in Docker.
+  const pluginDir = env["KIRI_PLUGIN_DIR"]?.trim();
+  if (pluginDir) {
+    try {
+      const req = createRequire(path.join(path.resolve(pluginDir), "package.json"));
+      const resolved = req.resolve("playwright");
+      return (await import(pathToFileURL(resolved).href)) as unknown as PlaywrightModule;
+    } catch {
+      // Fall through to standard ESM resolution (monorepo/dev or global).
+    }
+  }
+
   // A non-literal specifier keeps TypeScript from requiring the optional peer
   // dependency's types at build time.
   const specifier = "playwright";
@@ -124,8 +145,8 @@ export async function withBrowser<T>(
   options: BrowserOptions = {},
 ): Promise<T> {
   if (options.signal?.aborted) throw new PluginError("CANCELLED", "Cancelled");
-  const playwright = await loadPlaywright();
   const env = options.env ?? process.env;
+  const playwright = await loadPlaywright(env);
   const executablePath = options.executablePath ?? env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"];
 
   const launchOptions: Record<string, unknown> = {

@@ -41,12 +41,15 @@ export async function enrollAllUsers(
 ): Promise<EnrollResult> {
   const series = await prisma.series.findUnique({
     where: { id: seriesId },
-    select: { id: true, title: true },
+    select: { id: true, title: true, isAdult: true, createdById: true },
   });
   if (!series) return { enrolled: 0, notified: 0 };
 
   const users = await prisma.user.findMany({
-    where: { banned: false },
+    where: {
+      banned: false,
+      ...(series.isAdult ? { OR: [{ showAdult: true }, { id: series.createdById }] } : {}),
+    },
     select: { id: true },
   });
   if (users.length === 0) return { enrolled: 0, notified: 0 };

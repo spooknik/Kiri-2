@@ -105,11 +105,11 @@ export function PluginCard({ plugin }: PluginCardProps) {
         <span>Installed {formatRelativeTime(plugin.installedAt)}</span>
         <span>Updated {formatRelativeTime(plugin.updatedAt)}</span>
         {plugin.hasCredential ? <span>Has extension credential</span> : null}
-        {plugin.homepage ? (
+        {plugin.homepage && /^https?:\/\//i.test(plugin.homepage) ? (
           <a
             href={plugin.homepage}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-primary hover:underline"
           >
             Homepage <ExternalLink className="h-3 w-3" aria-hidden="true" />

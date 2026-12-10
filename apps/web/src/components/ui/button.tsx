@@ -1,5 +1,5 @@
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from "react";
-import Link from "next/link";
+import { AppLink } from "@/components/shell/app-link";
 import { cn } from "@/lib/cn";
 import { Spinner } from "./spinner";
 
@@ -56,10 +56,10 @@ export function Button(props: ButtonProps) {
   if (rest.href !== undefined) {
     const { href, ...linkRest } = rest;
     return (
-      <Link href={href} className={classes} aria-disabled={loading || undefined} {...linkRest}>
+      <AppLink href={href} className={classes} aria-disabled={loading || undefined} {...linkRest}>
         {loading ? <Spinner size="sm" className="text-current" /> : null}
         {children}
-      </Link>
+      </AppLink>
     );
   }
 

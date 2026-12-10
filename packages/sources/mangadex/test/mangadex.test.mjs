@@ -309,9 +309,11 @@ describe("apiBaseFrom / uploadsBaseFrom / languagesFrom", () => {
     expect(languagesFrom({})).toEqual(["en"]);
   });
 
-  it("settings override the base URLs and language list", () => {
-    expect(apiBaseFrom({ apiBase: "http://127.0.0.1:9/" }, {})).toBe("http://127.0.0.1:9");
-    expect(uploadsBaseFrom({ uploadsBase: "http://127.0.0.1:9/" }, {})).toBe("http://127.0.0.1:9");
+  it("ignores apiBase/uploadsBase in user settings and only honours language", () => {
+    expect(apiBaseFrom({ apiBase: "http://127.0.0.1:9/" }, {})).toBe("https://api.mangadex.org");
+    expect(uploadsBaseFrom({ uploadsBase: "http://127.0.0.1:9/" }, {})).toBe(
+      "https://uploads.mangadex.org",
+    );
     expect(languagesFrom({ language: "en, es , fr" })).toEqual(["en", "es", "fr"]);
   });
 
@@ -529,11 +531,9 @@ afterEach(async () => {
 
 function run(argv, settings = {}, extraEnv = {}) {
   const env = {
-    KIRI_SETTINGS: JSON.stringify({
-      apiBase: server.baseUrl,
-      uploadsBase: server.baseUrl,
-      ...settings,
-    }),
+    MANGADEX_API_BASE: server.baseUrl,
+    MANGADEX_UPLOADS_BASE: server.baseUrl,
+    KIRI_SETTINGS: JSON.stringify(settings),
     ...extraEnv,
   };
   return runPlugin(entry, argv, { env });

@@ -46,18 +46,28 @@ describe("path matchers", () => {
     expect(isChapterDetailPath("/api/chapters")).toBe(false);
   });
 
-  it("caches the reader/library JSON reads but never image bytes", () => {
+  it("caches the reader/library JSON reads but never image bytes or sensitive routes", () => {
     expect(isCacheableApiPath("/api/library")).toBe(true);
     expect(isCacheableApiPath("/api/library/continue")).toBe(true);
     expect(isCacheableApiPath("/api/notifications")).toBe(true);
+    expect(isCacheableApiPath("/api/series/abc")).toBe(true);
     expect(isCacheableApiPath("/api/series/abc/chapters")).toBe(true);
-    expect(isCacheableApiPath("/api/chapters/abc/read")).toBe(true);
+    expect(isCacheableApiPath("/api/series/abc/offline-manifest")).toBe(true);
+    expect(isCacheableApiPath("/api/series/abc/notes")).toBe(true);
+    expect(isCacheableApiPath("/api/series/abc/notes/summary")).toBe(true);
 
-    // Images and covers belong to reader-images (CacheFirst), not api.
+    // Images, covers, and chapter details belong to reader-* caches, not api.
     expect(isCacheableApiPath("/api/series/abc/cover")).toBe(false);
     expect(isCacheableApiPath("/api/pages/abc/image")).toBe(false);
+    expect(isCacheableApiPath("/api/chapters/abc")).toBe(false);
+    expect(isCacheableApiPath("/api/chapters/abc/read")).toBe(false);
 
-    // Everything else falls through to defaultCache.
+    // Sensitive or volatile routes must never be cached.
+    expect(isCacheableApiPath("/api/series/abc/source")).toBe(false);
+    expect(isCacheableApiPath("/api/series/abc/source/credential")).toBe(false);
+    expect(isCacheableApiPath("/api/admin/plugins/extension-token")).toBe(false);
+    expect(isCacheableApiPath("/api/admin/users")).toBe(false);
+    expect(isCacheableApiPath("/api/profile")).toBe(false);
     expect(isCacheableApiPath("/api/auth/session")).toBe(false);
     expect(isCacheableApiPath("/api/jobs")).toBe(false);
     expect(isCacheableApiPath("/api/sync")).toBe(false);

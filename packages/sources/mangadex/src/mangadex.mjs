@@ -175,19 +175,18 @@ function settingString(settings, key) {
 }
 
 /**
- * The MangaDex REST API base. Overridable via the (undocumented, test-only)
- * `apiBase` setting or the `MANGADEX_API_BASE` environment variable, so tests
- * can point the plugin at a local fixture server instead of the real API.
+ * The MangaDex REST API base. Overridable only via the test-only
+ * `MANGADEX_API_BASE` environment variable (never via user-editable
+ * `KIRI_SETTINGS`, which would allow per-series SSRF).
  */
-export function apiBaseFrom(settings, env = process.env) {
-  const base = settingString(settings, "apiBase") ?? env?.MANGADEX_API_BASE ?? DEFAULT_API_BASE;
+export function apiBaseFrom(_settings, env = process.env) {
+  const base = env?.MANGADEX_API_BASE?.trim() || DEFAULT_API_BASE;
   return trimTrailingSlash(base);
 }
 
 /** Same idea as {@link apiBaseFrom}, for `uploads.mangadex.org`. */
-export function uploadsBaseFrom(settings, env = process.env) {
-  const base =
-    settingString(settings, "uploadsBase") ?? env?.MANGADEX_UPLOADS_BASE ?? DEFAULT_UPLOADS_BASE;
+export function uploadsBaseFrom(_settings, env = process.env) {
+  const base = env?.MANGADEX_UPLOADS_BASE?.trim() || DEFAULT_UPLOADS_BASE;
   return trimTrailingSlash(base);
 }
 

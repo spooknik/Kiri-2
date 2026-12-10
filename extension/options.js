@@ -8,19 +8,38 @@ function setStatus(message, kind) {
   statusEl.className = `status${kind ? ` ${kind}` : ""}`;
 }
 
+function isLoopbackHost(hostname) {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1"
+  );
+}
+
 function normalizeInstanceUrl(raw) {
   const value = (raw || "").trim().replace(/\/+$/, "");
   if (!value) {
-    return null;
+    return { ok: false, message: "Enter a valid https:// URL." };
   }
   try {
     const url = new URL(value);
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return null;
+    if (url.protocol === "https:") {
+      return { ok: true, url: value };
     }
-    return value;
+    if (url.protocol === "http:" && isLoopbackHost(url.hostname)) {
+      return { ok: true, url: value };
+    }
+    if (url.protocol === "http:") {
+      return {
+        ok: false,
+        message:
+          "Remote Kiri instances must use https:// (plain http:// is only allowed for localhost).",
+      };
+    }
+    return { ok: false, message: "Enter a valid https:// URL." };
   } catch {
-    return null;
+    return { ok: false, message: "Enter a valid https:// URL." };
   }
 }
 
@@ -68,11 +87,12 @@ async function load() {
 }
 
 async function save() {
-  const instanceUrl = normalizeInstanceUrl(instanceUrlInput.value);
-  if (!instanceUrl) {
-    setStatus("Enter a valid http(s) URL.", "err");
+  const parsed = normalizeInstanceUrl(instanceUrlInput.value);
+  if (!parsed.ok) {
+    setStatus(parsed.message, "err");
     return;
   }
+  const instanceUrl = parsed.url;
 
   const granted = await ensureInstanceHostPermission(instanceUrl);
   if (!granted) {
@@ -92,11 +112,12 @@ async function save() {
 }
 
 async function test() {
-  const instanceUrl = normalizeInstanceUrl(instanceUrlInput.value);
-  if (!instanceUrl) {
-    setStatus("Enter a valid http(s) URL first.", "err");
+  const parsed = normalizeInstanceUrl(instanceUrlInput.value);
+  if (!parsed.ok) {
+    setStatus(parsed.message, "err");
     return;
   }
+  const instanceUrl = parsed.url;
 
   const granted = await ensureInstanceHostPermission(instanceUrl);
   if (!granted) {

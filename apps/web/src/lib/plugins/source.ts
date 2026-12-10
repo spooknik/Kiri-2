@@ -22,6 +22,8 @@ import type {
   updateSourceSchema,
 } from "@/lib/contracts/plugins";
 import { sealCookie } from "@/lib/plugins/credentials";
+import { filterPluginSettings } from "@/lib/plugins/descriptor";
+import { loadPlugin } from "@/lib/plugins/registry";
 import {
   duplicateSourceConflict,
   findSeriesByNormalizedUrl,
@@ -155,7 +157,13 @@ export async function configureSource(
   if (duplicate) throw duplicateSourceConflict(duplicate);
 
   const existing = await prisma.source.findUnique({ where: { seriesId } });
-  const configJson = mergeConfig(existing?.configJson, input.settings);
+  let sanitizedSettings = input.settings;
+  if (sanitizedSettings !== undefined) {
+    const pluginRow = await prisma.plugin.findUnique({ where: { id: resolved.pluginId } });
+    const loaded = pluginRow ? await loadPlugin(pluginRow) : null;
+    sanitizedSettings = loaded ? filterPluginSettings(loaded.descriptor, sanitizedSettings) : {};
+  }
+  const configJson = mergeConfig(existing?.configJson, sanitizedSettings);
 
   await prisma.source.upsert({
     where: { seriesId },
@@ -204,7 +212,12 @@ export async function updateSource(
     data.autoSyncIntervalMinutes = input.autoSyncIntervalMinutes ?? null;
   }
   if (input.settings !== undefined) {
-    data.configJson = mergeConfig(existing.configJson, input.settings);
+    const pluginRow = existing.pluginId
+      ? await prisma.plugin.findUnique({ where: { id: existing.pluginId } })
+      : null;
+    const loaded = pluginRow ? await loadPlugin(pluginRow) : null;
+    const sanitizedSettings = loaded ? filterPluginSettings(loaded.descriptor, input.settings) : {};
+    data.configJson = mergeConfig(existing.configJson, sanitizedSettings);
   }
 
   await prisma.source.update({ where: { seriesId }, data });

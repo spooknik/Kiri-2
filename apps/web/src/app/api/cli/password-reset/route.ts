@@ -6,12 +6,14 @@
  * src/lib/auth/public-paths.ts.
  */
 import { z } from "zod";
-import { badRequest, notFound, unauthorized, withPublic } from "@/lib/api";
+import { badRequest, notFound, readTextWithin, unauthorized, withPublic } from "@/lib/api";
 import { CLI_SIGNATURE_HEADER, verifyCliRequest } from "@/lib/auth/cli-signature";
 import { createPasswordReset } from "@/lib/auth/password-reset";
+import { limitAuthAttempt } from "@/lib/auth/rate-limits";
 import { getEnv } from "@/lib/env";
 import { normalizeEmail } from "@/lib/invites";
 import { prisma } from "@/lib/prisma";
+import { rateLimitedResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -20,9 +22,18 @@ const MAX_BODY_BYTES = 4096;
 const bodySchema = z.object({ email: z.email() });
 
 export const POST = withPublic({}, async ({ req }) => {
-  const raw = await req.text();
-  if (raw.length > MAX_BODY_BYTES) throw badRequest("Request body too large");
-  if (!verifyCliRequest(getEnv().APP_SECRET, req.headers.get(CLI_SIGNATURE_HEADER), raw)) {
+  const limit = limitAuthAttempt({ scope: "/cli/password-reset", headers: req.headers });
+  if (!limit.allowed) {
+    return rateLimitedResponse(limit.retryAfterMs);
+  }
+
+  const signature = req.headers.get(CLI_SIGNATURE_HEADER);
+  if (!signature || signature.length > 256) {
+    throw unauthorized("Invalid or expired CLI signature");
+  }
+
+  const raw = await readTextWithin(req, MAX_BODY_BYTES);
+  if (!verifyCliRequest(getEnv().APP_SECRET, signature, raw)) {
     throw unauthorized("Invalid or expired CLI signature");
   }
 

@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, type Query } from "@tanstack/react-query";
-import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
+import { persistQueryClient } from "@tanstack/react-query-persist-client";
 import { ToastProvider } from "@/components/ui/toast";
 import {
   createQueryPersister,
@@ -37,32 +37,28 @@ export function Providers({ children }: { children: ReactNode }) {
       }),
   );
 
-  // Null on the server and wherever IndexedDB is unavailable; the app then
-  // renders with an ordinary, non-persisted client.
-  const [persister] = useState(() => createQueryPersister());
-
-  if (!persister) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <ToastProvider>{children}</ToastProvider>
-      </QueryClientProvider>
-    );
-  }
+  // Restore and subscribe to IndexedDB persistence in an effect so SSR and
+  // initial client hydration render the exact same `QueryClientProvider` tree
+  // (avoiding PersistQueryClientProvider's `isRestoring: true` hydration mismatch).
+  useEffect(() => {
+    const persister = createQueryPersister();
+    if (!persister) return;
+    const [unsubscribe] = persistQueryClient({
+      queryClient,
+      persister,
+      maxAge: QUERY_CACHE_MAX_AGE_MS,
+      // A deploy that changes a response shape must not rehydrate the old one.
+      buster: APP_VERSION,
+      dehydrateOptions: {
+        shouldDehydrateQuery: (query: Query) => shouldPersistQuery(query),
+      },
+    });
+    return unsubscribe;
+  }, [queryClient]);
 
   return (
-    <PersistQueryClientProvider
-      client={queryClient}
-      persistOptions={{
-        persister,
-        maxAge: QUERY_CACHE_MAX_AGE_MS,
-        // A deploy that changes a response shape must not rehydrate the old one.
-        buster: APP_VERSION,
-        dehydrateOptions: {
-          shouldDehydrateQuery: (query: Query) => shouldPersistQuery(query),
-        },
-      }}
-    >
+    <QueryClientProvider client={queryClient}>
       <ToastProvider>{children}</ToastProvider>
-    </PersistQueryClientProvider>
+    </QueryClientProvider>
   );
 }

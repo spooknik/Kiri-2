@@ -30,6 +30,15 @@ function authHeaders(token) {
   return headers;
 }
 
+const VALID_HOSTNAME =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isValidHostname(host) {
+  if (typeof host !== "string") return false;
+  const normalized = host.trim().toLowerCase();
+  return normalized.length <= 253 && VALID_HOSTNAME.test(normalized);
+}
+
 function originsFor(host) {
   return [`*://${host}/*`, `*://*.${host}/*`];
 }
@@ -63,7 +72,10 @@ async function fetchHosts() {
       return { ok: false, reason: `http-${response.status}` };
     }
     const data = await response.json();
-    const hosts = Array.isArray(data.hosts) ? data.hosts : [];
+    const rawHosts = Array.isArray(data.hosts) ? data.hosts : [];
+    const hosts = rawHosts
+      .filter((entry) => entry && isValidHostname(entry.host))
+      .map((entry) => ({ ...entry, host: entry.host.trim().toLowerCase() }));
     await chrome.storage.local.set({ hosts, hostsUpdatedAt: Date.now() });
     return { ok: true, hosts };
   } catch (error) {
@@ -181,12 +193,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
 
   if (message.type === "kiri-refresh") {
-    refreshAndCaptureGranted().then(sendResponse);
+    refreshAndCaptureGranted()
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, reason: error?.message || "internal-error" }));
     return true;
   }
 
   if (message.type === "kiri-capture") {
-    capture(message.host, { force: Boolean(message.force) }).then(sendResponse);
+    capture(message.host, { force: Boolean(message.force) })
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, reason: error?.message || "internal-error" }));
     return true;
   }
 
@@ -200,7 +216,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       } = await chrome.storage.local.get(["instanceUrl", "token", "hosts", "lastCapture"]);
       const granted = await grantedHostsOf(hosts);
       sendResponse({ instanceUrl, token, hosts, granted, lastCapture });
-    })();
+    })().catch((error) => sendResponse({ ok: false, reason: error?.message || "internal-error" }));
     return true;
   }
 

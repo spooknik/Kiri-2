@@ -115,6 +115,23 @@ export function registerNode(): void {
   first.unref?.();
   repeat.unref?.();
 
-  void startJobs();
-  void startPlugins();
+  // Scan plugins before starting the job runner so recovered/queued sync jobs
+  // see up-to-date plugin descriptors and repaired SDK symlinks.
+  void (async () => {
+    await startPlugins();
+    await startJobs();
+  })();
+
+  const shutdown = () => {
+    clearTimeout(first);
+    clearInterval(repeat);
+    void import("@/lib/plugins/auto-sync")
+      .then(({ stopAutoSyncScheduler }) => stopAutoSyncScheduler())
+      .catch(() => undefined);
+    void import("@/lib/jobs/runner")
+      .then(({ stopJobRunner }) => stopJobRunner({ abortActive: true }))
+      .catch(() => undefined);
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }

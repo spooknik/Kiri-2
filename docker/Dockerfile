@@ -136,16 +136,14 @@ ENV NODE_ENV=production \
     DATA_ROOT=/data \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
-    KIRI_SDK_ROOT=/app/sdk
+    KIRI_SDK_ROOT=/app/sdk \
+    NPM_CONFIG_CACHE=/data/tmp/npm-cache
 
-# `git` is here for exactly one reason: an admin may install a content-source
-# plugin straight from a git URL, which runs `git clone --depth 1` inside the
-# container (apps/web/src/lib/plugins/installer.ts). Without it that path fails
-# with GIT_UNAVAILABLE and the admin has to upload a zip instead.
-# `ca-certificates` comes along so HTTPS clones — and plugin zip downloads —
-# can verify the other end.
+# `git` is here for installing content-source plugins straight from a git URL,
+# `ca-certificates` verifies HTTPS remotes, and `tini` runs as PID 1 to reap
+# zombie grandchildren spawned by detached plugin/Chromium process groups.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates tini \
  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system --gid 1001 kiri \
@@ -192,8 +190,9 @@ EXPOSE 3000
 # No `curl`/`wget` in the slim base image — probe the health endpoint with Node
 # itself instead of adding a package just for the healthcheck.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.PORT || 3000}/api/health`).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["sh", "/app/entrypoint.sh"]
 
 #######################################################################

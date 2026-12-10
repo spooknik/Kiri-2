@@ -190,15 +190,27 @@ function ReaderSurface({ route }: { route: ReaderRouteParams }) {
 
   // A chapter change has to move the strip back to the top (or to the last page
   // when arriving from "previous chapter"), which scrolling alone won't do.
+  // Wait for `positionReady` so we jump to the resumed page instead of latching 0.
   const jumpedChapterRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!chapterId || pages.length === 0) return;
+    if (!chapterId || pages.length === 0 || !reader.positionReady) return;
     if (jumpedChapterRef.current === chapterId) return;
     jumpedChapterRef.current = chapterId;
     jumpToken.current += 1;
     setJump({ index: pageIndex, token: jumpToken.current });
     setEndCardOpen(false);
-  }, [chapterId, pages.length, pageIndex]);
+  }, [chapterId, pages.length, pageIndex, reader.positionReady]);
+
+  // In double-page mode `pageIndex` tracks `spread.firstPageIndex`, which is
+  // `pageCount - 2` on a 2-page final spread. Mark the chapter read whenever
+  // the currently displayed spread includes the final page.
+  useEffect(() => {
+    if (mode !== "double" || pageCount === 0) return;
+    const activeSpread = spreads[spreadIndex];
+    if (activeSpread?.pageIndexes.includes(pageCount - 1)) {
+      markCurrentChapterRead();
+    }
+  }, [mode, pageCount, spreads, spreadIndex, markCurrentChapterRead]);
 
   const advance = useCallback(
     (delta: 1 | -1) => {
@@ -209,6 +221,7 @@ function ReaderSurface({ route }: { route: ReaderRouteParams }) {
           return;
         }
         if (pageCount > 0 && target > pageCount - 1) {
+          markCurrentChapterRead();
           setEndCardOpen(true);
           return;
         }
@@ -222,6 +235,7 @@ function ReaderSurface({ route }: { route: ReaderRouteParams }) {
         return;
       }
       if (target > spreads.length - 1) {
+        markCurrentChapterRead();
         setEndCardOpen(true);
         return;
       }
@@ -238,6 +252,7 @@ function ReaderSurface({ route }: { route: ReaderRouteParams }) {
       goToPrevChapter,
       goToPage,
       jumpToPage,
+      markCurrentChapterRead,
     ],
   );
 

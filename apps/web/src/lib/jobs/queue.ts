@@ -192,8 +192,20 @@ export async function listAllJobs(query: JobsQuery): Promise<JobsPage> {
 }
 
 async function loadJobFor(user: SessionUser, id: string): Promise<JobRow> {
+  // Admins may inspect series-less system jobs (PLUGIN_INSTALL, V1_IMPORT),
+  // but series-scoped jobs still respect `visibleSeriesWhere` so PRIVATE and
+  // hidden adult series are never leaked via `/api/jobs/:id`.
+  const accessWhere: Prisma.JobWhereInput = isAdmin(user)
+    ? {
+        OR: [
+          { requestedById: user.id },
+          { seriesId: null },
+          { series: { is: visibleSeriesWhere(user) } },
+        ],
+      }
+    : visibleJobsWhere(user);
   const row = (await prisma.job.findFirst({
-    where: { id, ...(isAdmin(user) ? {} : visibleJobsWhere(user)) },
+    where: { id, ...accessWhere },
     include: jobInclude,
   })) as JobRow | null;
   if (!row) throw notFound("Job");

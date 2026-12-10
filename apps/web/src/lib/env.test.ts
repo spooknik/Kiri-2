@@ -18,8 +18,17 @@ describe("getEnv", () => {
     const env = getEnv();
     expect(env.DATABASE_URL).toBe("postgresql://u:p@localhost:5432/db");
     expect(env.JOB_CONCURRENCY).toBe(1);
-    expect(env.KIRI_PLUGIN_SANDBOX).toBe("warn");
+    expect(env.KIRI_PLUGIN_SANDBOX).toBe("on");
     expect(env.DATA_ROOT).toBe("./data");
+  });
+
+  it("treats empty optional env vars like APP_SECRET_PREVIOUS as undefined", () => {
+    process.env.DATABASE_URL = "postgresql://u:p@localhost:5432/db";
+    process.env.APP_SECRET = "x".repeat(40);
+    process.env.APP_SECRET_PREVIOUS = "";
+    resetEnvCache();
+
+    expect(getEnv().APP_SECRET_PREVIOUS).toBeUndefined();
   });
 
   it("rejects a short APP_SECRET with a readable message", () => {

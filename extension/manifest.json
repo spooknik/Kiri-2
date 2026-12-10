@@ -3,7 +3,7 @@
   "name": "Kiri Cookie Bridge",
   "version": "2.0.0",
   "description": "Captures cookies + User-Agent from sites your Kiri instance's plugins need, and sends them to Kiri so cookie-gated syncs work without pasting cookies by hand.",
-  "permissions": ["cookies", "storage", "alarms"],
+  "permissions": ["activeTab", "cookies", "storage", "alarms"],
   "optional_host_permissions": ["*://*/*"],
   "background": {
     "service_worker": "background.js",

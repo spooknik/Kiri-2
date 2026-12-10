@@ -47,7 +47,7 @@ export const pluginDescriptorSchema = z.object({
   capabilities: z.array(z.enum(PLUGIN_CAPABILITIES)).default(["network"]),
   mediaTypes: z.array(z.enum(MEDIA_TYPES)).default([]),
   adult: z.boolean().default(false),
-  homepage: z.url().optional(),
+  homepage: httpUrl().optional(),
   license: z.string().trim().max(60).optional(),
   minKiriVersion: z.string().trim().max(30).optional(),
   settings: z

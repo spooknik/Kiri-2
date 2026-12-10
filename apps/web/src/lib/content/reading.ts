@@ -89,6 +89,7 @@ export async function updatePosition(
   user: SessionUser,
   seriesId: string,
   input: UpdatePositionInput,
+  options?: { at?: Date },
 ): Promise<ReadingPositionView> {
   const series = await prisma.series.findUnique({
     where: { id: seriesId },
@@ -108,21 +109,36 @@ export async function updatePosition(
     }
   }
 
-  const position = await prisma.readingPosition.upsert({
-    where: { userId_seriesId: { userId: user.id, seriesId } },
-    create: {
-      userId: user.id,
-      seriesId,
-      chapterId: input.chapterId,
-      pageIndex: input.pageIndex,
-    },
-    update: {
-      chapterId: input.chapterId,
-      pageIndex: input.pageIndex,
-      updatedAt: new Date(),
-    },
-    select: { chapterId: true, pageIndex: true, updatedAt: true },
-  });
+  let position: { chapterId: string | null; pageIndex: number; updatedAt: Date };
+  const existing = options?.at
+    ? await prisma.readingPosition.findUnique({
+        where: { userId_seriesId: { userId: user.id, seriesId } },
+        select: { chapterId: true, pageIndex: true, updatedAt: true },
+      })
+    : null;
+
+  if (existing && options?.at && existing.updatedAt.getTime() > options.at.getTime()) {
+    // Stale offline replay: preserve the newer online reading position.
+    position = existing;
+  } else {
+    const stamp = options?.at ?? new Date();
+    position = await prisma.readingPosition.upsert({
+      where: { userId_seriesId: { userId: user.id, seriesId } },
+      create: {
+        userId: user.id,
+        seriesId,
+        chapterId: input.chapterId,
+        pageIndex: input.pageIndex,
+        updatedAt: stamp,
+      },
+      update: {
+        chapterId: input.chapterId,
+        pageIndex: input.pageIndex,
+        updatedAt: stamp,
+      },
+      select: { chapterId: true, pageIndex: true, updatedAt: true },
+    });
+  }
 
   // `pageIndex` is 0-based, so the last page is pageCount - 1.
   if (chapter && chapter.pageCount > 0 && input.pageIndex >= chapter.pageCount - 1) {

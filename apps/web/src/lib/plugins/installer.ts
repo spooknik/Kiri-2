@@ -22,7 +22,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { cp, readFile, rename, rm, stat } from "node:fs/promises";
+import { cp, lstat, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Readable, Transform } from "node:stream";
@@ -32,7 +32,7 @@ import { ensureDir, pluginsDir, removeDirSafe, resolveInside } from "@/lib/conte
 import type { InstallPluginInput, PluginView } from "@/lib/contracts/plugins";
 import { recordAudit } from "@/lib/audit";
 import { JobFailure, type JobContext } from "@/lib/jobs/types";
-import { safeFetch, SafeFetchError } from "@/lib/net/safe-fetch";
+import { assertPublicHttpUrl, safeFetch, SafeFetchError } from "@/lib/net/safe-fetch";
 import { createNotifications } from "@/lib/notifications";
 import {
   DescriptorError,
@@ -162,6 +162,55 @@ async function gitAvailable(): Promise<boolean> {
   }
 }
 
+/** Minimal host environment safe to pass to `git` and `npm` subprocesses. */
+function buildToolEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: Record<string, string | undefined> = {};
+  for (const key of [
+    "PATH",
+    "Path",
+    "SystemRoot",
+    "SYSTEMROOT",
+    "ComSpec",
+    "COMSPEC",
+    "PATHEXT",
+    "LANG",
+    "LC_ALL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+  ]) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...extra } as NodeJS.ProcessEnv;
+}
+
+/** Reject any symlink inside a cloned plugin tree (zip extraction already forbids them). */
+async function rejectSymlinks(rootDir: string): Promise<void> {
+  const queue = [rootDir];
+  while (queue.length > 0) {
+    const current = queue.pop()!;
+    const entries = await readdir(current);
+    for (const name of entries) {
+      const full = path.join(current, name);
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) {
+        throw new JobFailure(
+          "SYMLINK_FORBIDDEN",
+          `Plugin repository contains a symbolic link (${path.relative(rootDir, full)}), which is not allowed`,
+        );
+      }
+      if (info.isDirectory()) queue.push(full);
+    }
+  }
+}
+
 /** Shallow-clone a repository and return the commit it landed on. */
 async function cloneRepository(
   url: string,
@@ -175,25 +224,31 @@ async function cloneRepository(
       "This Kiri image has no git. Upload a zip instead, or use an https zip URL.",
     );
   }
-  // `z.url()` accepts every scheme, and git's `ext::` transport runs the rest of
-  // the URL as a shell command. Pin the clone to http(s) and switch the
-  // command-executing transports off, so neither the schema nor a redirect in a
-  // remote's config can turn a clone into an exec.
-  let parsed: URL;
+  // Pin the clone to public http(s) destinations (blocking loopback, RFC 1918,
+  // link-local / cloud metadata IPs and redirects) and disable every non-HTTP
+  // git transport (`ext::`, `file://`, `ssh://`, etc.).
   try {
-    parsed = new URL(url);
-  } catch {
-    throw new JobFailure("GIT_URL_INVALID", "That does not look like a git URL");
+    await assertPublicHttpUrl(url);
+  } catch (error) {
+    const message =
+      error instanceof SafeFetchError
+        ? error.message
+        : "That does not look like a public http(s) git URL";
+    throw new JobFailure("GIT_URL_INVALID", message);
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new JobFailure("GIT_URL_INVALID", "Only http(s) git URLs are supported");
-  }
+
+  const gitHome = resolveInside(ctx.tmpDir, "git-home");
+  await ensureDir(gitHome);
 
   const args = [
     "-c",
-    "protocol.ext.allow=never",
+    "protocol.allow=never",
     "-c",
-    "protocol.file.allow=never",
+    "protocol.http.allow=always",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "http.followRedirects=false",
     "clone",
     "--depth",
     "1",
@@ -201,12 +256,24 @@ async function cloneRepository(
   if (ref !== undefined && ref.trim() !== "") args.push("--branch", ref.trim());
   args.push("--", url, target);
 
+  const gitEnv = buildToolEnv({
+    HOME: gitHome,
+    USERPROFILE: gitHome,
+    TMPDIR: ctx.tmpDir,
+    TEMP: ctx.tmpDir,
+    TMP: ctx.tmpDir,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ASKPASS: "echo",
+    GIT_CONFIG_NOSYSTEM: "1",
+  });
+
   try {
     const { stdout, stderr } = await execFileAsync("git", args, {
       timeout: GIT_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo" },
+      signal: ctx.signal,
+      env: gitEnv,
     });
     const output = tail(`${stdout}\n${stderr}`);
     if (output) ctx.log(output);
@@ -221,6 +288,8 @@ async function cloneRepository(
       cwd: target,
       timeout: 30_000,
       windowsHide: true,
+      signal: ctx.signal,
+      env: gitEnv,
     });
     sha = stdout.trim().slice(0, 40) || "unknown";
   } catch {
@@ -228,6 +297,7 @@ async function cloneRepository(
     // records "unknown".
   }
   await rm(path.join(target, ".git"), { recursive: true, force: true });
+  await rejectSymlinks(target);
   return sha;
 }
 
@@ -264,16 +334,108 @@ async function readPackageJson(dir: string): Promise<unknown> {
   }
 }
 
-async function npmInstall(dir: string, ctx: JobContext): Promise<void> {
-  const args = ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"];
+const FORBIDDEN_SPEC_PREFIXES = [
+  "file:",
+  "link:",
+  "http:",
+  "https:",
+  "git:",
+  "git+",
+  "ssh:",
+  "github:",
+  "gitlab:",
+  "bitbucket:",
+  "workspace:",
+];
+
+function validateDependencySpecifiers(pkg: unknown): void {
+  if (typeof pkg !== "object" || pkg === null) return;
+  const { dependencies, optionalDependencies } = pkg as PluginPackageJson;
+  for (const group of [dependencies, optionalDependencies]) {
+    if (!group || typeof group !== "object") continue;
+    for (const [name, spec] of Object.entries(group)) {
+      if (name === "@kiri/source-sdk") continue;
+      if (typeof spec !== "string") {
+        throw new JobFailure("NPM_INSTALL_FAILED", `Dependency "${name}" has a non-string version`);
+      }
+      const lower = spec.trim().toLowerCase();
+      if (
+        FORBIDDEN_SPEC_PREFIXES.some((prefix) => lower.startsWith(prefix)) ||
+        (lower.includes("/") && !lower.startsWith("npm:"))
+      ) {
+        throw new JobFailure(
+          "NPM_INSTALL_FAILED",
+          `Dependency "${name}" uses an unsupported specifier "${spec}"; only registry versions are allowed`,
+        );
+      }
+    }
+  }
+}
+
+async function npmInstall(dir: string, ctx: JobContext, pkg: unknown): Promise<void> {
+  validateDependencySpecifiers(pkg);
+
+  // Strip any project `.npmrc` shipped by the plugin so it cannot redirect
+  // registries or exfiltrate environment variables.
+  await rm(path.join(dir, ".npmrc"), { force: true }).catch(() => undefined);
+
+  const npmHome = resolveInside(ctx.tmpDir, "npm-home");
+  const npmCache = resolveInside(ctx.tmpDir, "npm-cache");
+  const emptyNpmrc = resolveInside(npmHome, "empty.npmrc");
+  await ensureDir(npmHome);
+  await ensureDir(npmCache);
+  await writeFile(emptyNpmrc, "", "utf8");
+
+  // Temporarily omit `@kiri/source-sdk` from package.json if the plugin lists
+  // it alongside real dependencies; the host links the bundled SDK right after.
+  const pkgPath = path.join(dir, "package.json");
+  let originalPkgRaw: string | null = null;
+  if (typeof pkg === "object" && pkg !== null) {
+    const clone = structuredClone(pkg) as Record<string, unknown>;
+    let stripped = false;
+    for (const field of ["dependencies", "optionalDependencies"] as const) {
+      const group = clone[field];
+      if (group && typeof group === "object" && "@kiri/source-sdk" in group) {
+        delete (group as Record<string, unknown>)["@kiri/source-sdk"];
+        stripped = true;
+      }
+    }
+    if (stripped) {
+      originalPkgRaw = await readFile(pkgPath, "utf8");
+      await writeFile(pkgPath, JSON.stringify(clone, null, 2), "utf8");
+    }
+  }
+
+  const args = [
+    "install",
+    "--omit=dev",
+    "--ignore-scripts",
+    "--no-audit",
+    "--no-fund",
+    "--cache",
+    npmCache,
+    "--userconfig",
+    emptyNpmrc,
+  ];
   try {
     const { stdout, stderr } = await execFileAsync("npm", args, {
       cwd: dir,
       timeout: NPM_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: 8 * 1024 * 1024,
+      signal: ctx.signal,
+      env: buildToolEnv({
+        HOME: npmHome,
+        USERPROFILE: npmHome,
+        TMPDIR: ctx.tmpDir,
+        TEMP: ctx.tmpDir,
+        TMP: ctx.tmpDir,
+        NPM_CONFIG_CACHE: npmCache,
+        NPM_CONFIG_USERCONFIG: emptyNpmrc,
+        NODE_ENV: "production",
+      }),
       // npm is a .cmd shim on Windows, which execFile cannot start directly.
-      // Every argument here is a fixed literal, so there is nothing to inject.
+      // Every argument here is a fixed literal or internal path under ctx.tmpDir.
       shell: process.platform === "win32",
     });
     const output = tail(`${stdout}\n${stderr}`);
@@ -281,6 +443,10 @@ async function npmInstall(dir: string, ctx: JobContext): Promise<void> {
   } catch (error) {
     const detail = error instanceof Error ? tail(error.message) : String(error);
     throw new JobFailure("NPM_INSTALL_FAILED", `npm install failed: ${detail}`);
+  } finally {
+    if (originalPkgRaw !== null) {
+      await writeFile(pkgPath, originalPkgRaw, "utf8").catch(() => undefined);
+    }
   }
 }
 
@@ -431,7 +597,7 @@ export async function installPlugin(
       message: `Installing ${dependencies.length} dependenc${dependencies.length === 1 ? "y" : "ies"}`,
     });
     ctx.log(`Dependencies: ${dependencies.join(", ")}`);
-    await npmInstall(stagingDir, ctx);
+    await npmInstall(stagingDir, ctx, pkg);
   } else {
     ctx.log("No dependencies to install");
   }
@@ -441,6 +607,11 @@ export async function installPlugin(
 
   /* 4. hello ------------------------------------------------------------- */
   await ctx.progress({ phase: "verify", current: 4, total: 5, message: "Running the plugin once" });
+  // Isolated sibling scratch dir so the sandbox's `--allow-fs-write=<tmpDir>`
+  // does NOT enclose `stagingDir` (preventing the plugin from rewriting its own
+  // `kiri-plugin.json` during `hello`).
+  const helloTmp = resolveInside(ctx.tmpDir, "hello-tmp");
+  await ensureDir(helloTmp);
   const handshake = await helloCheck({
     plugin: {
       id: descriptor.id,
@@ -448,7 +619,7 @@ export async function installPlugin(
       entryPath: loaded.entryPath,
       descriptor,
     },
-    tmpDir: ctx.tmpDir,
+    tmpDir: helloTmp,
     sdkDir: sdk.sdkDir,
     env: {
       KIRI_PLUGIN_DIR: stagingDir,
@@ -462,6 +633,19 @@ export async function installPlugin(
     throw new JobFailure("HELLO_FAILED", handshake.reason);
   }
   ctx.log(`hello ok — protocol v${handshake.hello.v}, sdk ${handshake.hello.sdk}`);
+
+  // Guard against TOCTOU tampering: `kiri-plugin.json` must be identical before
+  // and after `helloCheck` ran.
+  const postHello = await readDescriptor(stagingDir).catch((error: unknown) => {
+    if (error instanceof DescriptorError) throw new JobFailure(error.code, error.message);
+    throw error;
+  });
+  if (postHello.descriptorHash !== loaded.descriptorHash) {
+    throw new JobFailure(
+      "DESCRIPTOR_TAMPERED",
+      "Plugin modified its own kiri-plugin.json during verification",
+    );
+  }
 
   /* 5. Install ----------------------------------------------------------- */
   await ctx.progress({ phase: "install", current: 5, total: 5, message: "Moving into place" });

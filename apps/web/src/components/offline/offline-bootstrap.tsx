@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { authClient } from "@/lib/auth/client";
+import { ensureOfflineOwner } from "@/lib/offline/client-reset";
 import { installOfflineTransports } from "@/lib/offline/transports";
 import { reconcileCatalog } from "@/lib/offline/reconcile";
 import { warmShellCache } from "@/lib/offline/shell-cache";
@@ -30,8 +33,10 @@ import { UpdateToast } from "./update-toast";
  */
 export function OfflineBootstrap() {
   const [updateReady, setUpdateReady] = useState(false);
+  const queryClient = useQueryClient();
 
   useEffect(() => {
+    let active = true;
     installOfflineTransports();
 
     const unregister = registerServiceWorker({
@@ -45,19 +50,37 @@ export function OfflineBootstrap() {
       if (document.visibilityState === "visible") flush();
     };
 
-    flush();
-    void reconcileCatalog();
-    void warmShellCache();
+    // Verify the active session owner before flushing queued offline ops or
+    // warming caches so a user switch on a shared browser cannot leak cached
+    // private data or replay the previous user's writes onto the new account.
+    void (async () => {
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        try {
+          const session = await authClient.getSession();
+          const userId = session?.data?.user?.id;
+          if (userId && active) {
+            await ensureOfflineOwner(userId, queryClient);
+          }
+        } catch {
+          // Offline or transient network error: keep local offline state intact.
+        }
+      }
+      if (!active) return;
+      flush();
+      void reconcileCatalog();
+      void warmShellCache();
+    })();
 
     window.addEventListener("online", flush);
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
+      active = false;
       window.removeEventListener("online", flush);
       document.removeEventListener("visibilitychange", onVisible);
       unregister();
     };
-  }, []);
+  }, [queryClient]);
 
   return <UpdateToast open={updateReady} onDismiss={() => setUpdateReady(false)} />;
 }

@@ -654,21 +654,21 @@ export async function spawnPlugin(options: SpawnPluginOptions): Promise<SpawnPlu
   );
   const sandboxed = flags.length > 0;
 
-  let outcome = await runOnce(options, flags);
-  let retriedWithoutSandbox = false;
+  const outcome = await runOnce(options, flags);
+  const retriedWithoutSandbox = false;
 
   if (
     sandboxed &&
-    mode === "warn" &&
     outcome.exitCode !== EXIT_CODES.OK &&
     outcome.killedBy === null &&
     isAccessDenied(outcome.stderrTail)
   ) {
+    // Log the denied resource for diagnostics, but never automatically retry
+    // unsandboxed based on child-controlled stderr (a plugin could otherwise
+    // emit ERR_ACCESS_DENIED on purpose to escape the sandbox).
     const diagnostic = describeAccessDenial(options.plugin.id, outcome.stderrTail);
     console.warn(`[plugins] ${diagnostic}`);
     options.onStderr?.(diagnostic);
-    retriedWithoutSandbox = true;
-    outcome = await runOnce(options, []);
   }
 
   const error: PluginFailure | null = outcome.errorEvent

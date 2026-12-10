@@ -16,8 +16,7 @@ echo "Kiri: running database migrations..."
 # Run from /app/apps/web: prisma.config.ts resolves its `schema`/`migrations`
 # paths ("prisma/schema.prisma", "prisma/migrations") relative to the CLI's
 # current working directory, not the config file's location.
-export NODE_PATH="/app/prisma-runtime/node_modules"
-(cd /app/apps/web && node /app/prisma-runtime/node_modules/prisma/build/index.js migrate deploy)
+(cd /app/apps/web && NODE_PATH="/app/prisma-runtime/node_modules" node /app/prisma-runtime/node_modules/prisma/build/index.js migrate deploy)
 
 echo "Kiri: migrations complete."
 

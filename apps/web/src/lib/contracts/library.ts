@@ -24,7 +24,7 @@ export const libraryQuerySchema = z.object({
   favorite: z.enum(["1"]).optional(),
   sort: z.enum(LIBRARY_SORTS).default("updated"),
   order: z.enum(["asc", "desc"]).optional(),
-  cursor: z.string().max(200).optional(),
+  cursor: z.string().max(1000).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(40),
 });
 export type LibraryQuery = z.infer<typeof libraryQuerySchema>;

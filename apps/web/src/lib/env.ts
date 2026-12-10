@@ -4,6 +4,12 @@ import { z } from "zod";
  * Server environment, validated lazily on first use so `next build` (which
  * has no secrets) never trips over missing runtime configuration.
  */
+const optionalNonEmpty = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    schema.optional(),
+  );
+
 const baseEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
@@ -11,7 +17,7 @@ const baseEnvSchema = z.object({
     .string()
     .min(32, "APP_SECRET must be at least 32 characters (use `openssl rand -base64 48`)"),
   // Previous secret during rotation; credentials encrypted with it still decrypt.
-  APP_SECRET_PREVIOUS: z.string().min(32).optional(),
+  APP_SECRET_PREVIOUS: optionalNonEmpty(z.string().min(32)),
   PUBLIC_URL: z.url().default("http://localhost:3000"),
   DATA_ROOT: z.string().default("./data"),
   AUTH_CF_ACCESS: z.enum(["0", "1"]).default("0"),
@@ -24,15 +30,15 @@ const baseEnvSchema = z.object({
    * per request just by varying the header.
    */
   AUTH_TRUST_PROXY: z.enum(["0", "1"]).default("0"),
-  CF_ACCESS_TEAM_DOMAIN: z.string().optional(),
-  CF_ACCESS_AUD: z.string().optional(),
+  CF_ACCESS_TEAM_DOMAIN: optionalNonEmpty(z.string()),
+  CF_ACCESS_AUD: optionalNonEmpty(z.string()),
   JOB_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
   JOB_TIMEOUT_MS: z.coerce
     .number()
     .int()
     .min(60_000)
     .default(2 * 60 * 60 * 1000),
-  KIRI_PLUGIN_SANDBOX: z.enum(["on", "warn", "off"]).default("warn"),
+  KIRI_PLUGIN_SANDBOX: z.enum(["on", "warn", "off"]).default("on"),
 });
 
 /**

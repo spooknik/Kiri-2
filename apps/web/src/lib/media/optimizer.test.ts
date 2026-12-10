@@ -44,9 +44,13 @@ vi.mock("node:fs/promises", () => ({
 }));
 
 vi.mock("sharp", () => ({
-  default: vi.fn(() => ({
-    webp: () => ({ toBuffer: mocks.sharpToBuffer }),
-  })),
+  default: vi.fn(() => {
+    const chain = {
+      rotate: () => chain,
+      webp: () => ({ toBuffer: mocks.sharpToBuffer }),
+    };
+    return chain;
+  }),
 }));
 
 const { optimizeChapter } = await import("./optimizer");
@@ -57,6 +61,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.chapterFindUnique.mockResolvedValue(CHAPTER);
   mocks.stat.mockResolvedValue({ size: 500 });
+  mocks.rm.mockResolvedValue(undefined);
   mocks.pageAggregate.mockResolvedValue({ _sum: { bytes: 500 } });
 });
 

@@ -17,6 +17,8 @@
  * A full navigation rather than `router.push` for the cached case is
  * deliberate: the document is in the cache, the RSC payload for it is not.
  */
+import { shellCacheKey } from "./cache-names";
+
 export type NavigationDecision = "client" | "document" | "offline";
 
 export interface NavigationContext {
@@ -67,7 +69,9 @@ export function isPlainLeftClick(event: {
 export async function isNavigationCached(href: string): Promise<boolean> {
   if (typeof caches === "undefined") return false;
   try {
-    return Boolean(await caches.match(href, { ignoreVary: true, ignoreSearch: false }));
+    const key =
+      typeof window !== "undefined" ? shellCacheKey(new URL(href, window.location.origin)) : href;
+    return Boolean(await caches.match(key, { ignoreVary: true, ignoreSearch: false }));
   } catch {
     return false;
   }

@@ -607,7 +607,7 @@ describe("source settings", () => {
       json(`${ORIGIN}/api/series/${seriesId}/source`, "PATCH", {
         autoSyncMode: "CUSTOM",
         autoSyncIntervalMinutes: 180,
-        settings: { language: "en" },
+        settings: { language: "en", apiBase: "http://127.0.0.1:9999" },
       }),
       routeContext({ id: seriesId }),
     );

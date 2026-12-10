@@ -78,7 +78,7 @@ export function SeriesView({ id }: SeriesViewProps) {
 
           <p className="text-sm text-muted">Added by {series.createdBy.displayName}</p>
 
-          {series.sourceUrl ? (
+          {series.sourceUrl && /^https?:\/\//i.test(series.sourceUrl) ? (
             <a
               href={series.sourceUrl}
               target="_blank"

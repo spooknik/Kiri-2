@@ -211,13 +211,23 @@ export function createSyncQueue(options: CreateSyncQueueOptions): SyncQueue {
           const okIds = new Set(
             result.results.filter((entry) => entry.ok).map((entry) => entry.id),
           );
-          const doneKeys = batch.filter((row) => okIds.has(row.op.id)).map((row) => row.key);
+          const doneRows = batch.filter((row) => okIds.has(row.op.id));
           // A rejected op is dropped too: it is invalid (deleted series,
           // revoked access) and would otherwise wedge the queue forever.
-          const rejectedKeys = batch.filter((row) => !okIds.has(row.op.id)).map((row) => row.key);
-          await store.deleteMany([...doneKeys, ...rejectedKeys]);
-          applied += doneKeys.length;
-          failed += rejectedKeys.length;
+          const rejectedRows = batch.filter((row) => !okIds.has(row.op.id));
+
+          // Re-check current IndexedDB rows before deleting so any newer
+          // coalesced mutation written while `POST /api/sync` was in flight
+          // is preserved rather than silently deleted by key.
+          const latestRows = await store.getAll();
+          const latestIdByKey = new Map(latestRows.map((row) => [row.key, row.op.id]));
+          const keysToDelete = [...doneRows, ...rejectedRows]
+            .filter((row) => latestIdByKey.get(row.key) === row.op.id)
+            .map((row) => row.key);
+
+          await store.deleteMany(keysToDelete);
+          applied += doneRows.length;
+          failed += rejectedRows.length;
         }
 
         if (networkFailed) {
@@ -248,7 +258,7 @@ export function createSyncQueue(options: CreateSyncQueueOptions): SyncQueue {
       flushing = false;
       failures = 0;
       nextAttemptAt = 0;
-      cached = 0;
+      setCount(0);
     },
   };
 }
@@ -273,6 +283,11 @@ export function enqueueSyncOp(op: SyncOp): Promise<void> {
 
 export function flushSyncQueue(): Promise<FlushResult> {
   return syncQueue.flush();
+}
+
+/** Clear in-memory backoff and count state when signing out or switching users. */
+export function resetSyncQueueForLogout(): void {
+  syncQueue.reset();
 }
 
 /** Fresh uuid for a client-minted op id. */

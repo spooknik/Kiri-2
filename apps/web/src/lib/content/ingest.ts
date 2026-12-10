@@ -413,10 +413,18 @@ export async function ingestManifest(
   const matchedIds = new Set<string>();
 
   for (const chapter of manifest.chapters) {
+    const matchedByExternal = chapter.externalId ? byExternalId.get(chapter.externalId) : undefined;
+    if (matchedByExternal && matchedIds.has(matchedByExternal.id)) {
+      addWarning(
+        warnings,
+        `chapter "${chapter.slug}": duplicate externalId "${chapter.externalId}" — skipped`,
+      );
+      continue;
+    }
+    const matchedBySlug = bySlug.get(chapter.slug);
     const existing =
-      (chapter.externalId ? byExternalId.get(chapter.externalId) : undefined) ??
-      bySlug.get(chapter.slug) ??
-      null;
+      matchedByExternal ??
+      (matchedBySlug && !matchedIds.has(matchedBySlug.id) ? matchedBySlug : null);
     if (existing) matchedIds.add(existing.id);
 
     // Renaming a slug is allowed (matched by externalId) unless another

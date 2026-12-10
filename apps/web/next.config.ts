@@ -83,6 +83,20 @@ const nextConfig: NextConfig = {
   // Monorepo: trace files from the repo root so workspace packages land in the
   // standalone output.
   outputFileTracingRoot: path.join(__dirname, "../../"),
+  // `pdfjs-dist/legacy/build/pdf.mjs` dynamically imports `./pdf.worker.mjs`
+  // (and reads `standard_fonts`/`cmaps`) at runtime, which `@vercel/nft` does
+  // not trace statically. Include them explicitly so PDF imports work in
+  // Docker / standalone builds.
+  outputFileTracingIncludes: {
+    "/*": [
+      "./node_modules/pdfjs-dist/legacy/build/**/*",
+      "./node_modules/pdfjs-dist/standard_fonts/**/*",
+      "./node_modules/pdfjs-dist/cmaps/**/*",
+      "../../node_modules/pdfjs-dist/legacy/build/**/*",
+      "../../node_modules/pdfjs-dist/standard_fonts/**/*",
+      "../../node_modules/pdfjs-dist/cmaps/**/*",
+    ],
+  },
   images: {
     // Content images are served by our own routes and cached by the service
     // worker; Next's optimizer would only add a second cache layer.

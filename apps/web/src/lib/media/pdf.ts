@@ -170,14 +170,36 @@ export async function renderPdfToImages(
           throw new JobFailure("INVALID_PDF", `Page ${pageNum} has invalid dimensions`);
         }
 
-        // maxWidth only ever clamps down; a small page at the requested
-        // scale is rendered at that scale, never upscaled to fill maxWidth.
+        const PDF_MAX_HEIGHT = 12_000;
+        const PDF_MAX_PIXELS = 25_000_000;
+
+        // Clamp down so neither width, height, nor total RGBA canvas pixel count
+        // can exceed safe bounds (a crafted tall MediaBox could otherwise OOM).
         const naturalWidth = baseViewport.width * scale;
-        const effectiveScale =
+        let effectiveScale =
           maxWidth > 0 && naturalWidth > maxWidth ? maxWidth / baseViewport.width : scale;
+        if (baseViewport.height * effectiveScale > PDF_MAX_HEIGHT) {
+          effectiveScale = Math.min(effectiveScale, PDF_MAX_HEIGHT / baseViewport.height);
+        }
+        const naturalPixels =
+          baseViewport.width * baseViewport.height * effectiveScale * effectiveScale;
+        if (naturalPixels > PDF_MAX_PIXELS) {
+          effectiveScale = Math.min(
+            effectiveScale,
+            Math.sqrt(PDF_MAX_PIXELS / (baseViewport.width * baseViewport.height)),
+          );
+        }
 
         const viewport = page.getViewport({ scale: effectiveScale });
-        const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+        const width = Math.max(1, Math.ceil(viewport.width));
+        const height = Math.max(1, Math.ceil(viewport.height));
+        if (width * height > PDF_MAX_PIXELS) {
+          throw new JobFailure(
+            "PDF_PAGE_TOO_LARGE",
+            `Page ${pageNum} dimensions (${width}x${height}) exceed the maximum pixel limit`,
+          );
+        }
+        const canvas = createCanvas(width, height);
         const context = canvas.getContext("2d");
 
         // Fill white so transparent PDF pages don't render as black/transparent WebP.

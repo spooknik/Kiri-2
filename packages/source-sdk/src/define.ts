@@ -693,6 +693,7 @@ export async function runPluginCli(
         ...(spec.http ?? {}),
         signal: controller.signal,
         ...(env.cookie === undefined ? {} : { cookie: env.cookie }),
+        cookieHosts: descriptor?.hosts ?? spec.hosts,
         ...(env.userAgent === undefined ? {} : { userAgent: env.userAgent }),
         onRetry: (info) =>
           logger.debug(

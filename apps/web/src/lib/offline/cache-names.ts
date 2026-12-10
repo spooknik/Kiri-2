@@ -53,13 +53,38 @@ export const isSeriesCoverPath = (pathname: string): boolean =>
 export const isChapterDetailPath = (pathname: string): boolean =>
   /^\/api\/chapters\/[^/]+$/.test(pathname);
 
-/** The JSON reads worth a `NetworkFirst` cache; covers/images are excluded. */
+/** Static public assets (Next chunks, icons, manifest) safe to cache across sessions. */
+export const STATIC_ASSETS_CACHE = "static-assets";
+
+/** Navigation paths that must never be written into `PAGES_CACHE`. */
+export const NON_CACHEABLE_NAV_PREFIXES = [
+  "/login",
+  "/logout",
+  "/register",
+  "/reset-password",
+  "/setup",
+] as const;
+
+export const isAuthNavPath = (pathname: string): boolean =>
+  NON_CACHEABLE_NAV_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+
+/**
+ * The JSON reads worth a `NetworkFirst` cache; covers/images and sensitive
+ * admin/profile/plugin/source sub-routes are explicitly excluded.
+ */
 export const isCacheableApiPath = (pathname: string): boolean => {
-  if (isPageImagePath(pathname) || isSeriesCoverPath(pathname)) return false;
+  if (isPageImagePath(pathname) || isSeriesCoverPath(pathname) || isChapterDetailPath(pathname)) {
+    return false;
+  }
   if (pathname === "/api/notifications") return true;
-  if (pathname === "/api/library" || pathname.startsWith("/api/library/")) return true;
-  if (pathname.startsWith("/api/series/")) return true;
-  if (pathname.startsWith("/api/chapters/")) return true;
+  if (pathname === "/api/library" || pathname === "/api/library/continue") return true;
+  if (
+    /^\/api\/series\/[^/]+(?:\/(?:chapters|offline-manifest|notes(?:\/summary)?))?$/.test(pathname)
+  ) {
+    return true;
+  }
   return false;
 };
 

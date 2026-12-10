@@ -180,7 +180,15 @@ async function handleManualUpload(ctx: JobContext): Promise<unknown> {
       ctx.signal.throwIfAborted();
       const index = offset + 1;
       const target = resolveInside(dir, pageFileName(index, images.length, image.ext));
-      await moveInto(image.path, target);
+      // For `images`, `image.path` is the original upload file — copy it so a
+      // mid-import failure leaves the uploads intact for retry (they are
+      // deleted below only once `createLocalChapter` succeeds). For `archive`,
+      // `image.path` is already an extracted scratch file and can be moved.
+      if (config.kind === "images") {
+        await copyFile(image.path, target);
+      } else {
+        await moveInto(image.path, target);
+      }
       const info = await stat(target);
       pages.push({ path: target, index, bytes: info.size });
       await ctx.progress({

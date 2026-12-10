@@ -34,14 +34,14 @@
  * eviction per series (see `deleteSeriesOffline`), and a quota-triggered wipe
  * would silently desynchronise the IndexedDB catalog from the bytes on disk.
  */
-import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
-import { CacheFirst, ExpirationPlugin, NetworkFirst, Serwist } from "serwist";
+import { CacheFirst, ExpirationPlugin, NetworkFirst, Serwist, StaleWhileRevalidate } from "serwist";
 // Relative, not "@/...": esbuild compiles this file outside the app's tsconfig
 // include, so a path alias would be one more thing that can silently break the
 // build. cache-names.ts is plain constants for exactly this reason.
 import {
   API_CACHE,
+  isAuthNavPath,
   isCacheableApiPath,
   isChapterDetailPath,
   isPageImagePath,
@@ -50,6 +50,7 @@ import {
   READER_CONTENT_CACHE,
   READER_IMAGES_CACHE,
   shellCacheKey,
+  STATIC_ASSETS_CACHE,
 } from "../lib/offline/cache-names";
 
 declare global {
@@ -94,7 +95,8 @@ const serwist = new Serwist({
   },
   runtimeCaching: [
     {
-      matcher: ({ request, sameOrigin }) => sameOrigin && request.mode === "navigate",
+      matcher: ({ request, url, sameOrigin }) =>
+        sameOrigin && request.mode === "navigate" && !isAuthNavPath(url.pathname),
       handler: new NetworkFirst({
         cacheName: PAGES_CACHE,
         networkTimeoutSeconds: NETWORK_TIMEOUT_SECONDS,
@@ -106,6 +108,19 @@ const serwist = new Serwist({
             // downloaded today readable offline from a link never visited
             // before.
             cacheKeyWillBeUsed: async ({ request }) => shellCacheKey(new URL(request.url)),
+            // Never overwrite a cached app shell (especially `/read`) with a
+            // redirected `/login` response after a session expires.
+            cacheWillUpdate: async ({ response }) => {
+              if (!response || !response.ok || response.redirected) return null;
+              if (response.url) {
+                try {
+                  if (isAuthNavPath(new URL(response.url).pathname)) return null;
+                } catch {
+                  return null;
+                }
+              }
+              return response;
+            },
           },
           new ExpirationPlugin({ maxEntries: 64, maxAgeSeconds: 60 * 60 * 24 * 30 }),
         ],
@@ -139,7 +154,27 @@ const serwist = new Serwist({
         plugins: [new ExpirationPlugin({ maxEntries: 256, maxAgeSeconds: 60 * 60 * 24 * 30 })],
       }),
     },
-    ...defaultCache,
+    // Public static assets only. We intentionally do NOT include `@serwist/next`'s
+    // `defaultCache` because its catch-all `/api/*` and RSC rules would persist
+    // sensitive admin/profile/extension-token payloads in CacheStorage.
+    {
+      matcher: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith("/_next/static/"),
+      handler: new CacheFirst({
+        cacheName: STATIC_ASSETS_CACHE,
+        plugins: [new ExpirationPlugin({ maxEntries: 256, maxAgeSeconds: 60 * 60 * 24 * 30 })],
+      }),
+    },
+    {
+      matcher: ({ url, sameOrigin }) =>
+        sameOrigin &&
+        (url.pathname.startsWith("/icons/") ||
+          url.pathname === "/manifest.json" ||
+          url.pathname === "/favicon.ico"),
+      handler: new StaleWhileRevalidate({
+        cacheName: STATIC_ASSETS_CACHE,
+        plugins: [new ExpirationPlugin({ maxEntries: 64, maxAgeSeconds: 60 * 60 * 24 * 30 })],
+      }),
+    },
   ],
 });
 

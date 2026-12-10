@@ -19,7 +19,7 @@
  * declares only an `import` condition, so CJS resolution — which is what a Next
  * server bundle runs — cannot see it at all.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { cp, mkdir, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 
@@ -151,4 +151,22 @@ export async function linkSdk(
 /** True when `dir` already has a usable SDK link (used by the boot scan). */
 export function hasSdkLink(pluginDir: string): boolean {
   return existsSync(path.join(pluginDir, "node_modules", "@kiri", "source-sdk", "package.json"));
+}
+
+/**
+ * True when `pluginDir` has an SDK link/copy whose target exists and matches
+ * the currently bundled SDK tree (or version, for copied fallbacks). Returns
+ * false for drop-in plugins or symlinks left dangling after a container upgrade.
+ */
+export function isSdkLinkCurrent(pluginDir: string): boolean {
+  const linkDir = path.join(pluginDir, "node_modules", "@kiri", "source-sdk");
+  if (!existsSync(path.join(linkDir, "package.json"))) return false;
+  try {
+    const expected = realpathSync(/*turbopackIgnore: true*/ resolveSdkDir());
+    const actual = realpathSync(/*turbopackIgnore: true*/ linkDir);
+    if (actual === expected) return true;
+    return readPackageVersion(actual) === bundledSdkVersion();
+  } catch {
+    return false;
+  }
 }

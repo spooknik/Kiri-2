@@ -84,12 +84,23 @@ export function useSeriesJobs(
   return useJobs({ seriesId });
 }
 
-/** GET /api/jobs/:id */
+/** GET /api/jobs/:id — polls while QUEUED or RUNNING until terminal. */
 export function useJob(id: string | null): UseQueryResult<JobView, ApiClientError> {
+  const isOnline = useOnlineStatus();
   return useQuery<JobView, ApiClientError>({
     queryKey: contentQueryKeys.job(id ?? ""),
     queryFn: () => api.get<JobView>(`/api/jobs/${id}`),
     enabled: Boolean(id),
+    refetchInterval: (query) => {
+      if (!id || !isOnline) return false;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
+      const status = (query.state.data as JobView | undefined)?.status;
+      if (!status || status === "QUEUED" || status === "RUNNING") {
+        return JOBS_ACTIVE_POLL_MS;
+      }
+      return false;
+    },
+    refetchIntervalInBackground: false,
   });
 }
 

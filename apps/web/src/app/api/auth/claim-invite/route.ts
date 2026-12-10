@@ -24,6 +24,7 @@ import { withPublic } from "@/lib/api";
 import { limitAuthAttempt } from "@/lib/auth/rate-limits";
 import { normalizeRole } from "@/lib/auth/registration";
 import { auth } from "@/lib/auth/server";
+import { isUserBanned } from "@/lib/auth/session";
 import { issueSession } from "@/lib/auth/session-cookie";
 import { consumeInvite, hashInviteToken, normalizeEmail, validateInviteToken } from "@/lib/invites";
 import { prisma } from "@/lib/prisma";
@@ -83,6 +84,9 @@ export const POST = withPublic({ body: bodySchema }, async ({ req, body }) => {
       "NO_ACCOUNT",
       "No imported account matches this invite. Use the sign-up form instead.",
     );
+  }
+  if (isUserBanned(existing)) {
+    return fail(403, "ACCOUNT_BANNED", "This account has been banned.");
   }
   if (!existing.mustSetPassword) {
     return fail(

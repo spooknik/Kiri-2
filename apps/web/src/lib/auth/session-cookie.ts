@@ -16,6 +16,9 @@
  */
 import { createHmac } from "node:crypto";
 import { auth } from "@/lib/auth/server";
+import { isUserBanned } from "@/lib/auth/session";
+import { getEnv } from "@/lib/env";
+import { prisma } from "@/lib/prisma";
 
 export interface IssuedSession {
   token: string;
@@ -57,6 +60,13 @@ export function serializeCookie(name: string, value: string, attrs: CookieAttrib
 
 /** Create a database session for `userId` and return the cookie that carries it. */
 export async function issueSession(userId: string, request?: Request): Promise<IssuedSession> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { banned: true, banExpires: true },
+  });
+  if (!user || isUserBanned(user)) {
+    throw new Error("Cannot issue session for a banned or missing user");
+  }
   const ctx = await auth.$context;
   const session = await ctx.internalAdapter.createSession(userId, false, {
     ipAddress: clientIp(request) ?? "",
@@ -75,7 +85,17 @@ export async function issueSession(userId: string, request?: Request): Promise<I
 
 function clientIp(request?: Request): string | null {
   if (!request) return null;
+  const env = getEnv();
+  if (env.AUTH_TRUST_PROXY !== "1") return null;
+  if (env.AUTH_CF_ACCESS === "1") {
+    const cf = request.headers.get("cf-connecting-ip")?.trim();
+    if (cf) return cf;
+  }
   const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]?.trim() ?? null;
-  return request.headers.get("cf-connecting-ip");
+  if (!forwarded) return null;
+  const parts = forwarded
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts[parts.length - 1] ?? null;
 }

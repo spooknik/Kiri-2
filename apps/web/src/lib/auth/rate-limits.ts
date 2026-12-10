@@ -23,7 +23,7 @@
  * auth surface on purpose — they exist to cap total pressure.
  */
 import { getEnv } from "@/lib/env";
-import { checkRateLimit, type RateLimitResult } from "@/lib/rate-limit";
+import { checkRateLimit, hasRateLimitKey, type RateLimitResult } from "@/lib/rate-limit";
 
 export const AUTH_RATE_LIMITS = {
   /** Per email (or other subject), per endpoint. */
@@ -51,12 +51,24 @@ const DIRECT = "direct";
  * is used and the per-client bucket degrades into a second global one.
  */
 export function clientKey(headers: Headers | null | undefined): string {
-  if (getEnv().AUTH_TRUST_PROXY !== "1") return DIRECT;
+  const env = getEnv();
+  if (env.AUTH_TRUST_PROXY !== "1") return DIRECT;
   if (!headers) return DIRECT;
-  const cloudflare = headers.get(CF_IP_HEADER)?.trim();
-  if (cloudflare) return cloudflare;
-  const forwarded = headers.get(FORWARDED_FOR_HEADER)?.split(",")[0]?.trim();
-  return forwarded || DIRECT;
+  // Only trust CF-Connecting-IP when Cloudflare is actually configured; generic
+  // reverse proxies (nginx, Traefik) do not strip attacker-supplied CF headers.
+  if (env.AUTH_CF_ACCESS === "1") {
+    const cloudflare = headers.get(CF_IP_HEADER)?.trim();
+    if (cloudflare) return cloudflare;
+  }
+  // Standard proxies append the peer IP on the right of any client-supplied
+  // X-Forwarded-For chain, so the rightmost non-empty hop is the trusted one.
+  const forwarded = headers.get(FORWARDED_FOR_HEADER);
+  if (!forwarded) return DIRECT;
+  const parts = forwarded
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts[parts.length - 1] ?? DIRECT;
 }
 
 export interface AuthAttempt {
@@ -83,16 +95,22 @@ export function limitAuthAttempt(attempt: AuthAttempt): RateLimitResult {
   const { scope, headers, now } = attempt;
   const identity = normalizeIdentity(attempt.email) ?? normalizeIdentity(attempt.subject);
 
-  const results: RateLimitResult[] = [];
+  const clientResult = checkRateLimit(`auth:client:${clientKey(headers)}`, {
+    ...AUTH_RATE_LIMITS.client,
+    now,
+  });
+  const globalResult = checkRateLimit("auth:global", { ...AUTH_RATE_LIMITS.global, now });
+
+  const results: RateLimitResult[] = [clientResult, globalResult];
   if (identity) {
-    results.push(
-      checkRateLimit(`auth:${scope}:identity:${identity}`, { ...AUTH_RATE_LIMITS.identity, now }),
-    );
+    const identityKey = `auth:${scope}:identity:${identity}`;
+    // Avoid allocating brand-new identity keys for requests already blocked by
+    // client/global buckets so an attacker cannot flood the map to evict other
+    // accounts' depleted buckets.
+    if ((clientResult.allowed && globalResult.allowed) || hasRateLimitKey(identityKey)) {
+      results.push(checkRateLimit(identityKey, { ...AUTH_RATE_LIMITS.identity, now }));
+    }
   }
-  results.push(
-    checkRateLimit(`auth:client:${clientKey(headers)}`, { ...AUTH_RATE_LIMITS.client, now }),
-  );
-  results.push(checkRateLimit("auth:global", { ...AUTH_RATE_LIMITS.global, now }));
 
   const denied = results.filter((result) => !result.allowed);
   if (denied.length === 0) return { allowed: true, retryAfterMs: 0 };

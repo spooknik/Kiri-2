@@ -42,6 +42,7 @@ interface Bucket {
 
 const IDLE_TTL_MS = 10 * 60 * 1000;
 const MAX_KEYS = 10_000;
+const EVICT_TARGET = Math.floor(MAX_KEYS * 0.8);
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
 const buckets = new Map<string, Bucket>();
@@ -54,9 +55,20 @@ function sweep(now: number): void {
     }
   }
   if (buckets.size <= MAX_KEYS) return;
-  // Still over the cap: drop the least recently used entries.
-  const byAge = [...buckets.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
-  for (const [key] of byAge.slice(0, buckets.size - MAX_KEYS)) {
+
+  // Map preserves insertion order, and checkRateLimit re-inserts on touch so
+  // iterating from the start visits least-recently-used buckets in O(1) per
+  // entry. Pass 1 evicts only non-depleted buckets so flooding random keys
+  // cannot reset a locked-out victim's depleted bucket; pass 2 falls back to
+  // evicting depleted buckets only if still over the target cap.
+  for (const [key, bucket] of buckets) {
+    if (buckets.size <= EVICT_TARGET) return;
+    if (bucket.tokens >= 1) {
+      buckets.delete(key);
+    }
+  }
+  for (const key of buckets.keys()) {
+    if (buckets.size <= EVICT_TARGET) return;
     buckets.delete(key);
   }
 }
@@ -80,6 +92,8 @@ export function checkRateLimit(key: string, opts: RateLimitOptions): RateLimitRe
   const elapsedSeconds = Math.max(0, now - bucket.updatedAt) / 1000;
   bucket.tokens = Math.min(capacity, bucket.tokens + elapsedSeconds * refillPerSecond);
   bucket.updatedAt = now;
+  // Refresh Map insertion order for O(1) LRU eviction.
+  if (existing) buckets.delete(key);
   buckets.set(key, bucket);
 
   if (bucket.tokens >= 1) {
@@ -91,6 +105,11 @@ export function checkRateLimit(key: string, opts: RateLimitOptions): RateLimitRe
   const retryAfterMs =
     refillPerSecond > 0 ? Math.ceil((missing / refillPerSecond) * 1000) : Number.POSITIVE_INFINITY;
   return { allowed: false, retryAfterMs };
+}
+
+/** True when `key` is currently tracked in the rate-limit table. */
+export function hasRateLimitKey(key: string): boolean {
+  return buckets.has(key);
 }
 
 /** Test helper: forget every bucket. */

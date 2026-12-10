@@ -17,7 +17,7 @@
  * (keys sorted, defaults applied), so reformatting the file does not look like
  * a new version while a changed host list does.
  */
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readJsonFile, resolveInside } from "@/lib/content/store";
 import { pluginDescriptorSchema, type PluginDescriptor } from "@/lib/contracts/plugins";
@@ -209,6 +209,20 @@ export async function readDescriptor(
   if (!info?.isFile()) {
     throw new DescriptorError("ENTRY_MISSING", `Entry "${descriptor.entry}" does not exist`);
   }
+  const [realRoot, realEntry] = await Promise.all([
+    realpath(absolute).catch(() => null),
+    realpath(entryPath).catch(() => null),
+  ]);
+  if (!realRoot || !realEntry) {
+    throw new DescriptorError("ENTRY_MISSING", `Entry "${descriptor.entry}" does not exist`);
+  }
+  const relReal = path.relative(realRoot, realEntry);
+  if (relReal === "" || relReal.startsWith("..") || path.isAbsolute(relReal)) {
+    throw new DescriptorError(
+      "ENTRY_OUTSIDE",
+      `Entry "${descriptor.entry}" resolves outside the plugin directory`,
+    );
+  }
 
   const sdkVersion = options.sdkVersion ?? bundledSdkVersion();
   if (!satisfies(sdkVersion, descriptor.sdk)) {
@@ -225,4 +239,26 @@ export async function readDescriptor(
     descriptorHash: descriptorHashOf(descriptor),
     sdkVersion,
   };
+}
+
+/**
+ * Keep only settings keys declared in a plugin's descriptor whose runtime type
+ * matches the declaration. Prevents arbitrary undocumented keys from being
+ * stored or forwarded to plugin subprocesses via `KIRI_SETTINGS`.
+ */
+export function filterPluginSettings(
+  descriptor: Pick<PluginDescriptor, "settings">,
+  settings: Record<string, string | number | boolean> | undefined,
+): Record<string, string | number | boolean> {
+  if (!settings) return {};
+  const allowed = new Map(descriptor.settings.map((entry) => [entry.key, entry.type]));
+  const filtered: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(settings)) {
+    const expectedType = allowed.get(key);
+    if (!expectedType) continue;
+    if (typeof value === expectedType) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
 }

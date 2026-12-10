@@ -269,7 +269,7 @@ export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
  * request has no length at all, and a lying one must not be believed. So the
  * stream is also counted as it arrives and aborted the moment it goes over.
  */
-async function readTextWithin(req: NextRequest, maxBytes: number): Promise<string> {
+export async function readTextWithin(req: NextRequest, maxBytes: number): Promise<string> {
   const declared = Number(req.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw payloadTooLarge(maxBytes);
@@ -368,7 +368,9 @@ export function withAuth<
 ): RouteHandler {
   return async (req, ctx) => {
     try {
-      const user = await getCurrentUser();
+      const user = await getCurrentUser(
+        options.role === "admin" ? { disableCookieCache: true } : undefined,
+      );
       if (!user) {
         return errorResponse(401, "UNAUTHORIZED", "Sign in required");
       }

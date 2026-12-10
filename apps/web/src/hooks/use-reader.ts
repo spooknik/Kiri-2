@@ -93,6 +93,8 @@ export interface ReaderApi {
   pages: PageView[];
   pageIndex: number;
   pageCount: number;
+  /** False while waiting for the saved reading position to arrive on initial load. */
+  positionReady: boolean;
   prevChapter: ChapterRef | null;
   nextChapter: ChapterRef | null;
 
@@ -149,6 +151,7 @@ export function useReader(params: UseReaderParams): ReaderApi {
   );
 
   const position = listQuery.data?.position ?? null;
+  const positionReady = pageParam !== null || movedToPage !== null || !listQuery.isPending;
   const resumePageIndex =
     position && position.chapterId === chapterId ? Math.max(0, position.pageIndex) : 0;
   const wantedPageIndex = movedToPage ?? resumePageIndex;
@@ -214,9 +217,9 @@ export function useReader(params: UseReaderParams): ReaderApi {
   }, [chapterId]);
 
   useEffect(() => {
-    if (!seriesId || !chapterId || pageCount === 0) return;
+    if (!seriesId || !chapterId || pageCount === 0 || !positionReady) return;
     saveProgress({ seriesId, chapterId, pageIndex });
-  }, [seriesId, chapterId, pageIndex, pageCount]);
+  }, [seriesId, chapterId, pageIndex, pageCount, positionReady]);
 
   // --- read state ----------------------------------------------------------
 
@@ -311,6 +314,7 @@ export function useReader(params: UseReaderParams): ReaderApi {
     pages,
     pageIndex,
     pageCount,
+    positionReady,
     prevChapter,
     nextChapter,
 

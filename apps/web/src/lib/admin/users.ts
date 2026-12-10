@@ -148,7 +148,7 @@ export async function updateAdminUser(
     select: adminUserSelect,
   });
 
-  if (input.banned === true) {
+  if (input.banned === true || (currentRole === "admin" && input.role === "member")) {
     await revokeAllSessions(targetId);
   }
 

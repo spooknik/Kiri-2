@@ -41,20 +41,28 @@ describe("clientKey", () => {
     expect(clientKey(null)).toBe("direct");
   });
 
-  it("prefers cf-connecting-ip when the proxy is trusted", () => {
+  it("prefers cf-connecting-ip only when both AUTH_TRUST_PROXY and AUTH_CF_ACCESS are 1", () => {
     process.env.AUTH_TRUST_PROXY = "1";
     resetEnvCache();
 
+    // Without AUTH_CF_ACCESS=1, a generic proxy (nginx/Traefik) does not strip
+    // CF-Connecting-IP, so it must be ignored in favour of the rightmost XFF hop.
+    expect(
+      clientKey(headers({ "cf-connecting-ip": "9.9.9.9", "x-forwarded-for": "1.1.1.1, 2.2.2.2" })),
+    ).toBe("2.2.2.2");
+
+    process.env.AUTH_CF_ACCESS = "1";
+    resetEnvCache();
     expect(
       clientKey(headers({ "cf-connecting-ip": "9.9.9.9", "x-forwarded-for": "1.1.1.1, 2.2.2.2" })),
     ).toBe("9.9.9.9");
   });
 
-  it("falls back to the first x-forwarded-for entry when the proxy is trusted", () => {
+  it("uses the rightmost x-forwarded-for entry when the proxy is trusted", () => {
     process.env.AUTH_TRUST_PROXY = "1";
     resetEnvCache();
 
-    expect(clientKey(headers({ "x-forwarded-for": " 1.1.1.1 , 2.2.2.2 " }))).toBe("1.1.1.1");
+    expect(clientKey(headers({ "x-forwarded-for": " 1.1.1.1 , 2.2.2.2 " }))).toBe("2.2.2.2");
     expect(clientKey(headers({ "x-forwarded-for": "  " }))).toBe("direct");
     expect(clientKey(headers({}))).toBe("direct");
     expect(clientKey(null)).toBe("direct");
@@ -147,6 +155,7 @@ describe("limitAuthAttempt", () => {
 
   it("separates clients once the proxy is trusted", () => {
     process.env.AUTH_TRUST_PROXY = "1";
+    process.env.AUTH_CF_ACCESS = "1";
     resetEnvCache();
     const clock = fakeClock();
 

@@ -76,83 +76,114 @@ export async function optimizeChapter(input: OptimizeChapterInput): Promise<Opti
 
   const chapterDir = chapterDirFor(chapter.seriesId, chapter.slug);
 
+  const usedFiles = new Set(pages.map((p) => p.file.replaceAll("\\", "/").toLowerCase()));
+
   let pagesConverted = 0;
   let bytesBefore = 0;
   let bytesAfter = 0;
 
-  for (let i = 0; i < pages.length; i += 1) {
-    assertNotAborted(signal);
-    const page = pages[i];
-    if (!page) continue;
+  try {
+    for (let i = 0; i < pages.length; i += 1) {
+      assertNotAborted(signal);
+      const page = pages[i];
+      if (!page) continue;
 
-    const ext = path.extname(page.file).toLowerCase();
-    if (ext === ".webp") {
-      await onProgress?.(i + 1, pages.length);
-      continue;
-    }
+      const ext = path.extname(page.file).toLowerCase();
+      if (ext === ".webp") {
+        await onProgress?.(i + 1, pages.length);
+        continue;
+      }
 
-    const originalPath = resolveInside(chapterDir, page.file);
-    const originalBuffer = await readFile(originalPath);
-    const { data: optimizedBuffer, info } = await sharp(originalBuffer)
-      .webp({ quality, effort: 4 })
-      .toBuffer({ resolveWithObject: true });
+      const originalPath = resolveInside(chapterDir, page.file);
+      const originalBuffer = await readFile(originalPath);
+      const { data: optimizedBuffer, info } = await sharp(originalBuffer)
+        .rotate()
+        .webp({ quality, effort: 4 })
+        .toBuffer({ resolveWithObject: true });
 
-    // V1 logic: skip when re-encoding wouldn't actually shrink the file.
-    if (optimizedBuffer.length >= originalBuffer.length) {
-      await onProgress?.(i + 1, pages.length);
-      continue;
-    }
+      // V1 logic: skip when re-encoding wouldn't actually shrink the file.
+      if (optimizedBuffer.length >= originalBuffer.length) {
+        await onProgress?.(i + 1, pages.length);
+        continue;
+      }
 
-    const baseName = path.parse(page.file).name;
-    const newFileName = `${baseName}.webp`;
-    const newPath = resolveInside(chapterDir, newFileName);
-    const tempPath = resolveInside(chapterDir, `${baseName}.tmp-opt-${page.id}.webp`);
-
-    await writeFile(tempPath, optimizedBuffer);
-    const written = await stat(tempPath);
-    if (written.size <= 0) {
-      await rm(tempPath, { force: true });
-      throw new JobFailure(
-        "OPTIMIZE_WRITE_FAILED",
-        `Optimizer wrote an empty file for page ${page.id}`,
+      const parsed = path.posix.parse(page.file.replaceAll("\\", "/"));
+      const dirPrefix = parsed.dir && parsed.dir !== "." ? `${parsed.dir}/` : "";
+      let candidateName = `${dirPrefix}${parsed.name}.webp`;
+      if (usedFiles.has(candidateName.toLowerCase())) {
+        candidateName = `${dirPrefix}${parsed.name}-${page.id.slice(0, 8)}.webp`;
+      }
+      const newFileName = candidateName;
+      const newPath = resolveInside(chapterDir, newFileName);
+      const tempPath = resolveInside(
+        chapterDir,
+        `${dirPrefix}${parsed.name}.tmp-opt-${page.id}.webp`,
       );
+
+      try {
+        await writeFile(tempPath, optimizedBuffer);
+        const written = await stat(tempPath);
+        if (written.size <= 0) {
+          throw new JobFailure(
+            "OPTIMIZE_WRITE_FAILED",
+            `Optimizer wrote an empty file for page ${page.id}`,
+          );
+        }
+        await rename(tempPath, newPath);
+      } catch (error) {
+        await rm(tempPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
+
+      const sha256 = createHash("sha256").update(optimizedBuffer).digest("hex");
+
+      try {
+        await prisma.$transaction(async (tx) => {
+          await tx.page.update({
+            where: { id: page.id },
+            data: {
+              file: newFileName,
+              bytes: optimizedBuffer.length,
+              sha256,
+              width: info.width,
+              height: info.height,
+              mime: "image/webp",
+            },
+          });
+        });
+      } catch (error) {
+        // Keep the original file intact on disk if the DB update fails.
+        if (path.resolve(newPath) !== path.resolve(originalPath)) {
+          await rm(newPath, { force: true }).catch(() => undefined);
+        }
+        throw error;
+      }
+
+      usedFiles.delete(page.file.replaceAll("\\", "/").toLowerCase());
+      usedFiles.add(newFileName.toLowerCase());
+
+      if (path.resolve(newPath) !== path.resolve(originalPath)) {
+        try {
+          await rm(originalPath, { force: true });
+        } catch {
+          // Best-effort cleanup: DB already points at the new WebP file.
+        }
+      }
+
+      pagesConverted += 1;
+      bytesBefore += originalBuffer.length;
+      bytesAfter += optimizedBuffer.length;
+
+      await onProgress?.(i + 1, pages.length);
     }
-
-    await rm(newPath, { force: true });
-    await rename(tempPath, newPath);
-    if (path.resolve(newPath) !== path.resolve(originalPath)) {
-      await rm(originalPath, { force: true });
-    }
-
-    const sha256 = createHash("sha256").update(optimizedBuffer).digest("hex");
-
-    await prisma.$transaction(async (tx) => {
-      await tx.page.update({
-        where: { id: page.id },
-        data: {
-          file: newFileName,
-          bytes: optimizedBuffer.length,
-          sha256,
-          width: info.width,
-          height: info.height,
-          mime: "image/webp",
-        },
+  } finally {
+    if (pagesConverted > 0) {
+      const totals = await prisma.page.aggregate({ where: { chapterId }, _sum: { bytes: true } });
+      await prisma.chapter.update({
+        where: { id: chapterId },
+        data: { bytes: BigInt(totals._sum.bytes ?? 0) },
       });
-    });
-
-    pagesConverted += 1;
-    bytesBefore += originalBuffer.length;
-    bytesAfter += optimizedBuffer.length;
-
-    await onProgress?.(i + 1, pages.length);
-  }
-
-  if (pagesConverted > 0) {
-    const totals = await prisma.page.aggregate({ where: { chapterId }, _sum: { bytes: true } });
-    await prisma.chapter.update({
-      where: { id: chapterId },
-      data: { bytes: BigInt(totals._sum.bytes ?? 0) },
-    });
+    }
   }
 
   return { pagesConverted, bytesBefore, bytesAfter };

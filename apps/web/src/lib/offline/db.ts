@@ -145,6 +145,25 @@ export async function idbDeleteMany(store: OfflineStoreName, keys: string[]): Pr
   }
 }
 
+/** Wipe every object store in `kiri-offline` (used on sign-out / user switch). */
+export async function idbClearAll(): Promise<void> {
+  if (!isIndexedDbAvailable()) return;
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_CATALOG, STORE_MANIFESTS, STORE_OPS], "readwrite");
+      tx.objectStore(STORE_CATALOG).clear();
+      tx.objectStore(STORE_MANIFESTS).clear();
+      tx.objectStore(STORE_OPS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch {
+    // Best effort: storage may be unavailable in private browsing.
+  }
+}
+
 /** Test seam: drops the cached connection so a fresh `indexedDB` mock is used. */
 export function resetOfflineDbForTests(): void {
   dbPromise = null;

@@ -41,6 +41,13 @@ export interface HttpClientOptions {
   userAgent?: string;
   /** Raw `Cookie:` header value. Falls back to `KIRI_COOKIE`. */
   cookie?: string;
+  /**
+   * Optional allowlist of host patterns (e.g. `["example.com", "*.example.com"]`)
+   * permitted to receive the client-level `cookie` automatically. Prevents
+   * session/Cloudflare cookies from leaking to third-party image CDNs or
+   * cross-origin redirects. When omitted, `cookie` is sent on every request.
+   */
+  cookieHosts?: readonly string[];
   /** Extra default headers merged into every request. */
   headers?: Record<string, string>;
   acceptLanguage?: string;
@@ -173,6 +180,7 @@ export class HttpClient {
   readonly requestsPerSecond: number;
   readonly userAgent: string;
   readonly cookie: string | undefined;
+  readonly cookieHosts: readonly string[] | undefined;
   readonly defaultHeaders: Record<string, string>;
 
   readonly #signal: AbortSignal | undefined;
@@ -195,6 +203,7 @@ export class HttpClient {
     this.requestsPerSecond = Math.max(0, options.requestsPerSecond ?? 5);
     this.userAgent = options.userAgent ?? env["KIRI_USER_AGENT"] ?? DEFAULT_USER_AGENT;
     this.cookie = options.cookie ?? env["KIRI_COOKIE"] ?? undefined;
+    this.cookieHosts = options.cookieHosts ? [...options.cookieHosts] : undefined;
     this.defaultHeaders = {
       Accept: DEFAULT_ACCEPT,
       "Accept-Language": options.acceptLanguage ?? DEFAULT_ACCEPT_LANGUAGE,
@@ -221,6 +230,7 @@ export class HttpClient {
       requestsPerSecond: this.requestsPerSecond,
       userAgent: this.userAgent,
       ...(this.cookie === undefined ? {} : { cookie: this.cookie }),
+      ...(this.cookieHosts === undefined ? {} : { cookieHosts: this.cookieHosts }),
       headers: this.defaultHeaders,
       ...(this.#signal === undefined ? {} : { signal: this.#signal }),
       fetchImpl: this.#fetch,
@@ -292,22 +302,36 @@ export class HttpClient {
         "User-Agent": this.userAgent,
       };
       if (options.accept) headers["Accept"] = options.accept;
-      const cookie = options.cookie ?? this.cookie;
+      const cookie =
+        options.cookie !== undefined
+          ? options.cookie
+          : this.cookie && this.#canSendCookieTo(url)
+            ? this.cookie
+            : undefined;
       if (cookie) headers["Cookie"] = cookie;
       if (options.referer) headers["Referer"] = options.referer;
       Object.assign(headers, options.headers ?? {});
 
+      const redirectMode = options.redirect ?? "follow";
+      const guardRedirects =
+        redirectMode === "follow" &&
+        Boolean(headers["Cookie"]) &&
+        this.cookieHosts !== undefined &&
+        options.cookie === undefined;
+
       const init: RequestInit = {
         method: options.method ?? "GET",
         headers,
-        redirect: options.redirect ?? "follow",
+        redirect: guardRedirects ? "manual" : redirectMode,
       };
       if (options.body !== undefined) init.body = options.body;
       if (signal) init.signal = signal;
 
       let response: Response;
       try {
-        response = await this.#fetch(url, init);
+        response = guardRedirects
+          ? await this.#fetchWithScopedRedirects(url, init)
+          : await this.#fetch(url, init);
       } catch (cause) {
         this.#throwIfCancelled();
         if (options.signal?.aborted) throw new PluginError("CANCELLED", "Cancelled");
@@ -424,6 +448,69 @@ export class HttpClient {
     this.#lastRefill = now;
     this.#tokens = Math.min(this.#burst, this.#tokens + elapsedSeconds * this.requestsPerSecond);
   }
+
+  #canSendCookieTo(url: string): boolean {
+    if (!this.cookieHosts) return true;
+    let hostname: string;
+    try {
+      hostname = new URL(url).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+    return hostMatchesCookieAllowlist(hostname, this.cookieHosts);
+  }
+
+  async #fetchWithScopedRedirects(url: string, init: RequestInit): Promise<Response> {
+    let currentUrl = url;
+    let currentInit: RequestInit = init;
+    const maxRedirects = 5;
+    for (let hops = 0; hops <= maxRedirects; hops += 1) {
+      const response = await this.#fetch(currentUrl, currentInit);
+      if (
+        response.status !== 301 &&
+        response.status !== 302 &&
+        response.status !== 303 &&
+        response.status !== 307 &&
+        response.status !== 308
+      ) {
+        return response;
+      }
+      const location = response.headers.get("location");
+      if (!location || hops === maxRedirects) return response;
+      await discardBody(response);
+      currentUrl = new URL(location, currentUrl).href;
+      const nextHeaders = { ...(currentInit.headers as Record<string, string>) };
+      if (!this.#canSendCookieTo(currentUrl)) {
+        delete nextHeaders["Cookie"];
+        delete nextHeaders["cookie"];
+      }
+      const nextMethod =
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) &&
+          (currentInit.method ?? "GET").toUpperCase() === "POST")
+          ? "GET"
+          : currentInit.method;
+      currentInit = {
+        ...currentInit,
+        ...(nextMethod === undefined ? {} : { method: nextMethod }),
+        headers: nextHeaders,
+        ...(nextMethod === "GET" ? { body: undefined } : {}),
+      };
+    }
+    return this.#fetch(currentUrl, currentInit);
+  }
+}
+
+function hostMatchesCookieAllowlist(hostname: string, allowlist: readonly string[]): boolean {
+  for (const raw of allowlist) {
+    const pattern = raw.trim().toLowerCase();
+    if (!pattern) continue;
+    const base = pattern.startsWith("*.") ? pattern.slice(2) : pattern;
+    if (hostname === base || hostname.endsWith(`.${base}`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** `Retry-After` in seconds or as an HTTP date; `null` when absent/invalid. */

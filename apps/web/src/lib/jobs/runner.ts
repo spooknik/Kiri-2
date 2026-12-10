@@ -135,7 +135,10 @@ export async function startJobRunner(): Promise<void> {
   s.bootedAt = Date.now();
 
   try {
-    const recovered = await recoverStaleJobs({ includeForeignPids: true });
+    const recovered = await recoverStaleJobs({
+      includeForeignPids: true,
+      reclaimAllInactive: true,
+    });
     if (recovered.requeued || recovered.failed) {
       console.log(
         `[jobs] recovered ${recovered.requeued} orphaned job(s), failed ${recovered.failed} ` +
@@ -162,11 +165,16 @@ export async function startJobRunner(): Promise<void> {
   triggerJobProcessing();
 }
 
-/** Stop the periodic sweep (tests, graceful shutdown). Running jobs continue. */
-export function stopJobRunner(): void {
+/** Stop the periodic sweep (tests, graceful shutdown). */
+export function stopJobRunner(options: { abortActive?: boolean } = {}): void {
   const s = state();
   if (s.sweep) clearInterval(s.sweep);
   s.sweep = null;
+  if (options.abortActive) {
+    for (const id of s.active.keys()) {
+      abortRunningJob(id, "cancel");
+    }
+  }
   s.started = false;
 }
 
@@ -246,7 +254,7 @@ export interface RecoveryResult {
  * they stop blocking their series.
  */
 export async function recoverStaleJobs(
-  options: { includeForeignPids?: boolean } = {},
+  options: { includeForeignPids?: boolean; reclaimAllInactive?: boolean } = {},
 ): Promise<RecoveryResult> {
   const cutoff = new Date(Date.now() - STALE_LEASE_MS);
   const staleLease: Prisma.JobWhereInput[] = [
@@ -260,7 +268,9 @@ export async function recoverStaleJobs(
   }
 
   const candidates = await prisma.job.findMany({
-    where: { status: "RUNNING", OR: staleLease },
+    where: options.reclaimAllInactive
+      ? { status: "RUNNING" }
+      : { status: "RUNNING", OR: staleLease },
     select: { id: true, kind: true, attempt: true },
   });
 
@@ -465,12 +475,19 @@ async function executeJob(job: JobRecord, entry: ActiveJob): Promise<void> {
   let progressDirty = false;
   let lastProgressWrite = 0;
 
+  const leaseFilter = {
+    id: job.id,
+    status: "RUNNING" as const,
+    attempt: job.attempt,
+    pid: process.pid,
+  };
+
   async function writeProgress(): Promise<void> {
     progressDirty = false;
     lastProgressWrite = Date.now();
     try {
       await prisma.job.updateMany({
-        where: { id: job.id, status: "RUNNING" },
+        where: leaseFilter,
         data: {
           progressJson: progress as unknown as Prisma.InputJsonValue,
           heartbeatAt: new Date(),
@@ -484,7 +501,7 @@ async function executeJob(job: JobRecord, entry: ActiveJob): Promise<void> {
   async function beat(): Promise<void> {
     try {
       await prisma.job.updateMany({
-        where: { id: job.id, status: "RUNNING" },
+        where: leaseFilter,
         data: { heartbeatAt: new Date() },
       });
     } catch (error) {
@@ -496,7 +513,7 @@ async function executeJob(job: JobRecord, entry: ActiveJob): Promise<void> {
     const text = log.take();
     if (text === null) return;
     try {
-      await prisma.job.updateMany({ where: { id: job.id }, data: { outputLog: text } });
+      await prisma.job.updateMany({ where: leaseFilter, data: { outputLog: text } });
     } catch (error) {
       console.error(`[jobs] ${job.id} log flush failed`, error);
     }
@@ -552,9 +569,11 @@ async function executeJob(job: JobRecord, entry: ActiveJob): Promise<void> {
     await ensureDir(scratch);
     log.append(`${job.kind} started (attempt ${job.attempt})`);
     // Race the abort so a handler that ignores its signal cannot keep the row
-    // RUNNING forever. Such a handler is leaked, deliberately: a wedged job
-    // that still holds its slot is worse than an orphaned promise.
-    const value = await Promise.race([registration.handler(ctx), rejectOnAbort(ctx.signal)]);
+    // RUNNING forever. Attach a no-op catch handler to the handler promise so
+    // a post-abort rejection never triggers an UnhandledPromiseRejection crash.
+    const handlerPromise = Promise.resolve().then(() => registration.handler(ctx));
+    handlerPromise.catch(() => undefined);
+    const value = await Promise.race([handlerPromise, rejectOnAbort(ctx.signal)]);
     outcome = { status: "SUCCEEDED", result: value };
     log.append("Finished successfully");
   } catch (error) {
@@ -565,12 +584,14 @@ async function executeJob(job: JobRecord, entry: ActiveJob): Promise<void> {
     clearInterval(heartbeatTimer);
   }
 
-  await finalise(job, entry, log, outcome, progress);
+  // Clean scratch before finalising so a re-queued retry cannot claim the job
+  // and write into `scratch` while attempt N is still removing it.
   try {
     await removeDirSafe(scratch);
   } catch (error) {
     console.error(`[jobs] ${job.id} could not remove its scratch directory`, error);
   }
+  await finalise(job, entry, log, outcome, progress);
 }
 
 function classifyFailure(
@@ -631,7 +652,10 @@ async function finalise(
       : { finishedAt: new Date(), resultJson: toResultJson(outcome.result) }),
   };
   try {
-    await prisma.job.updateMany({ where: { id: job.id, status: "RUNNING" }, data });
+    await prisma.job.updateMany({
+      where: { id: job.id, status: "RUNNING", attempt: job.attempt, pid: process.pid },
+      data,
+    });
   } catch (error) {
     console.error(`[jobs] ${job.id} could not be finalised`, error);
   }

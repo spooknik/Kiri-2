@@ -39,18 +39,19 @@ interface SeenEntry {
 
 const seenByUser = new Map<string, SeenEntry>();
 
-function markSeen(userId: string, opId: string, now: number): boolean {
+function hasSeen(userId: string, opId: string, now: number): boolean {
+  const entry = seenByUser.get(userId);
+  if (!entry) return false;
+  const previous = entry.ids.get(opId);
+  return previous !== undefined && now - previous < SEEN_TTL_MS;
+}
+
+function recordSeen(userId: string, opId: string, now: number): void {
   let entry = seenByUser.get(userId);
   if (!entry) {
     entry = { ids: new Map() };
     seenByUser.set(userId, entry);
   }
-
-  const previous = entry.ids.get(opId);
-  if (previous !== undefined && now - previous < SEEN_TTL_MS) {
-    return true;
-  }
-
   entry.ids.set(opId, now);
   if (entry.ids.size > SEEN_MAX_PER_USER) {
     // Map iterates in insertion order, so the oldest ids are dropped first.
@@ -59,23 +60,32 @@ function markSeen(userId: string, opId: string, now: number): boolean {
       entry.ids.delete(id);
     }
   }
-  return false;
+}
+
+function parseOpTimestamp(raw: string): Date | undefined {
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms);
 }
 
 async function applyOp(user: SessionUser, op: SyncOp): Promise<void> {
+  const at = parseOpTimestamp(op.at);
   switch (op.type) {
     case "position":
-      await updatePosition(user, op.seriesId, {
-        chapterId: op.chapterId,
-        pageIndex: op.pageIndex,
-      });
+      await updatePosition(
+        user,
+        op.seriesId,
+        {
+          chapterId: op.chapterId,
+          pageIndex: op.pageIndex,
+        },
+        at ? { at } : undefined,
+      );
       return;
     case "chapterRead":
       await setChapterRead(user, op.chapterId, op.read);
       return;
     case "note": {
-      // The notes module owns this; it is a stub until Phase 6 lands, and a
-      // stub's `{ ok: false }` is reported per op rather than throwing.
       const result = await applyNoteSyncOp(user, {
         noteId: op.noteId,
         note: op.note,
@@ -104,12 +114,15 @@ export const POST = withAuth({ body: syncBatchSchema }, async ({ user, body }) =
   const results: SyncBatchResult["results"] = [];
 
   for (const op of body.ops) {
-    if (markSeen(user.id, op.id, now)) {
+    if (hasSeen(user.id, op.id, now)) {
       results.push({ id: op.id, ok: true });
       continue;
     }
     try {
       await applyOp(user, op);
+      // Only record the op as seen after it actually succeeded so transient
+      // failures can be retried instead of silently returning `ok: true`.
+      recordSeen(user.id, op.id, now);
       results.push({ id: op.id, ok: true });
     } catch (error) {
       // Re-queueing a permanently broken op would wedge the client's queue, so

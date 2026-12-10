@@ -1,10 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { AppLink } from "@/components/shell/app-link";
 import { Button, Card, CardContent, EmptyState, Spinner } from "@/components/ui";
 import { authClient } from "@/lib/auth/client";
+import { clearClientOfflineState } from "@/lib/offline/client-reset";
 import { useProfile } from "@/hooks/use-profile";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { IdentityCard } from "./identity-card";
@@ -16,11 +18,16 @@ const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "dev";
 
 /** Client-side assembly of the whole /profile page; fetches via `useProfile()`. */
 export function ProfileView() {
-  const { data: profile, isLoading, isError } = useProfile();
+  const queryClient = useQueryClient();
+  const { data: profile, isPending, isError } = useProfile();
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
 
   async function handleSignOut() {
-    await authClient.signOut();
+    try {
+      await authClient.signOut();
+    } finally {
+      await clearClientOfflineState(queryClient);
+    }
     // Intentionally a hard navigation (per spec), not router.push(): it
     // guarantees client caches (TanStack Query, etc.) don't briefly render
     // stale authenticated state on the way out.
@@ -28,7 +35,7 @@ export function ProfileView() {
     window.location.href = "/login";
   }
 
-  if (isLoading) {
+  if (isPending) {
     return (
       <div className="flex justify-center py-16">
         <Spinner label="Loading profile" />

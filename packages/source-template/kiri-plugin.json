@@ -10,5 +10,13 @@
   "adult": false,
   "homepage": "https://github.com/spooknik/Kiri2",
   "license": "MIT",
-  "minKiriVersion": "2.0.0"
+  "minKiriVersion": "2.0.0",
+  "settings": [
+    {
+      "key": "language",
+      "type": "string",
+      "label": "Language",
+      "default": "en"
+    }
+  ]
 }

@@ -16,7 +16,7 @@
  *     a `(v1Table, v1Id)` pair; the translation happened in `mapping.ts`.
  */
 import { createReadStream, createWriteStream, type Dirent } from "node:fs";
-import { lstat, mkdir, readdir, stat, symlink } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, stat, symlink, utimes } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { randomUUID } from "node:crypto";
@@ -122,11 +122,13 @@ export interface LibraryEntryData {
   rating: number | null;
   notes: string | null;
   joinedAt: Date;
+  updatedAt: Date;
 }
 
 export interface LibraryEntryWrite {
   v1Id: string;
   mode: WriteMode;
+  existingId: string | null;
   data: LibraryEntryData;
 }
 
@@ -145,11 +147,13 @@ export interface SourceData {
   autoSyncMode: AutoSyncMode;
   autoSyncIntervalMinutes: number | null;
   autoSyncRequestedAt: Date | null;
+  updatedAt: Date;
 }
 
 export interface SourceWrite {
   v1Id: string;
   mode: WriteMode;
+  existingId: string | null;
   data: SourceData;
 }
 
@@ -164,6 +168,7 @@ export interface PositionData {
 export interface PositionWrite {
   v1Id: string;
   mode: WriteMode;
+  existingId: string | null;
   data: PositionData;
 }
 
@@ -187,11 +192,13 @@ export interface CredentialData {
   host: string;
   cookie: string | null;
   userAgent: string | null;
+  updatedAt: Date;
 }
 
 export interface CredentialWrite {
   v1Id: string;
   mode: WriteMode;
+  existingId: string | null;
   data: CredentialData;
 }
 
@@ -214,13 +221,14 @@ export interface JobWrite {
   createdAt: Date;
 }
 
-/** What a manifest promises before anything is written. */
+/** Planned chapter/page deltas computed against existing V2 rows for dry-run accuracy. */
 export interface PlannedIngest {
-  chapters: number;
-  pages: number;
-  /** Pages that already exist in V2 for this series (0 for a fresh import). */
-  existingPages: number;
-  existingChapters: number;
+  chaptersCreated: number;
+  chaptersUpdated: number;
+  pagesCreated: number;
+  pagesUpdated: number;
+  /** True when the files and all manifest chapters/pages already match V2. */
+  unchanged: boolean;
 }
 
 export interface IngestCounts {
@@ -337,19 +345,94 @@ export async function measureDirectory(dir: string): Promise<number> {
   return total;
 }
 
-async function fileSizeOf(file: string): Promise<number | null> {
+interface FileMeta {
+  size: number;
+  mtimeMs: number;
+  atime: Date;
+  mtime: Date;
+}
+
+/** Tolerance for filesystem mtime rounding (e.g. Docker bind mounts / FAT / NFS). */
+const MTIME_EPSILON_MS = 1000;
+
+async function fileMetaOf(file: string): Promise<FileMeta | null> {
   try {
     const info = await stat(file);
-    return info.isFile() ? info.size : null;
+    return info.isFile()
+      ? { size: info.size, mtimeMs: info.mtimeMs, atime: info.atime, mtime: info.mtime }
+      : null;
   } catch {
     return null;
   }
 }
 
+/** Byte-exact comparison for small metadata files like `manifest.json`. */
+async function sameFileContent(source: string, target: string): Promise<boolean> {
+  try {
+    const [a, b] = await Promise.all([readFile(source), readFile(target)]);
+    return a.equals(b);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Stream-copy a directory tree, skipping files that already exist at the same
- * size. Returns the number of bytes actually written, so a resumed import
- * reports "0 bytes copied" rather than double-counting.
+ * Decide whether a non-manifest file needs to be copied. Skips only when the
+ * target exists at the exact same size AND is at least as new as the source
+ * (catching same-size re-rips whose mtime advanced).
+ */
+async function shouldCopyFile(
+  source: string,
+  target: string,
+): Promise<{ copy: boolean; sourceMeta: FileMeta | null }> {
+  const sourceMeta = await fileMetaOf(source);
+  if (sourceMeta === null) return { copy: false, sourceMeta: null };
+  const targetMeta = await fileMetaOf(target);
+  if (targetMeta === null) return { copy: true, sourceMeta };
+  if (targetMeta.size !== sourceMeta.size) return { copy: true, sourceMeta };
+  if (sourceMeta.mtimeMs > targetMeta.mtimeMs + MTIME_EPSILON_MS) {
+    return { copy: true, sourceMeta };
+  }
+  return { copy: false, sourceMeta };
+}
+
+/**
+ * Compute how many bytes `copyTree` would actually copy from `from` to `to`,
+ * using the exact same skip rules (for accurate dry-run estimates).
+ */
+export async function measureCopyDelta(from: string, to: string): Promise<number> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(from, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let bytes = 0;
+  for (const entry of entries) {
+    const source = path.join(from, entry.name);
+    const target = path.join(to, entry.name);
+    if (entry.isDirectory()) {
+      bytes += await measureCopyDelta(source, target);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    if (entry.name === MANIFEST_FILE) {
+      if (!(await sameFileContent(source, target))) {
+        const meta = await fileMetaOf(source);
+        if (meta) bytes += meta.size;
+      }
+      continue;
+    }
+    const { copy, sourceMeta } = await shouldCopyFile(source, target);
+    if (copy && sourceMeta) bytes += sourceMeta.size;
+  }
+  return bytes;
+}
+
+/**
+ * Stream-copy a directory tree, skipping files that already exist with the same
+ * size and an up-to-date mtime (and comparing `manifest.json` by content).
+ * Preserves source mtime on copied files and returns the bytes actually written.
  */
 async function copyTree(from: string, to: string): Promise<number> {
   await mkdir(to, { recursive: true });
@@ -370,30 +453,31 @@ async function copyTree(from: string, to: string): Promise<number> {
       deferredManifest = { source, target };
       continue;
     }
-    const sourceSize = await fileSizeOf(source);
-    if (sourceSize === null) continue;
-    if ((await fileSizeOf(target)) === sourceSize) continue;
+    const { copy, sourceMeta } = await shouldCopyFile(source, target);
+    if (!copy || !sourceMeta) continue;
     await pipeline(createReadStream(source), createWriteStream(target));
-    bytes += sourceSize;
+    await utimes(target, sourceMeta.atime, sourceMeta.mtime).catch(() => {});
+    bytes += sourceMeta.size;
   }
   if (deferredManifest) {
-    const sourceSize = await fileSizeOf(deferredManifest.source);
-    if (sourceSize !== null && (await fileSizeOf(deferredManifest.target)) !== sourceSize) {
-      await pipeline(
-        createReadStream(deferredManifest.source),
-        createWriteStream(deferredManifest.target),
-      );
-      bytes += sourceSize;
+    if (!(await sameFileContent(deferredManifest.source, deferredManifest.target))) {
+      const sourceMeta = await fileMetaOf(deferredManifest.source);
+      if (sourceMeta) {
+        await pipeline(
+          createReadStream(deferredManifest.source),
+          createWriteStream(deferredManifest.target),
+        );
+        await utimes(deferredManifest.target, sourceMeta.atime, sourceMeta.mtime).catch(() => {});
+        bytes += sourceMeta.size;
+      }
     }
   }
   return bytes;
 }
 
-/** True when the target already holds a manifest of exactly the source's size. */
+/** True when the target already holds a byte-identical `manifest.json`. */
 async function alreadyMaterialized(sourceDir: string, targetDir: string): Promise<boolean> {
-  const sourceManifest = await fileSizeOf(path.join(sourceDir, MANIFEST_FILE));
-  if (sourceManifest === null) return false;
-  return (await fileSizeOf(path.join(targetDir, MANIFEST_FILE))) === sourceManifest;
+  return sameFileContent(path.join(sourceDir, MANIFEST_FILE), path.join(targetDir, MANIFEST_FILE));
 }
 
 async function pathExists(target: string): Promise<boolean> {
@@ -556,6 +640,17 @@ export class PrismaWriter implements ImportWriter {
     await prisma.$transaction(
       async (tx) => {
         for (const op of ops) {
+          if (op.mode === "attach" && op.existingId) {
+            await recordMapping(
+              tx,
+              this.runId,
+              "user_series",
+              op.v1Id,
+              "LibraryEntry",
+              op.existingId,
+            );
+            continue;
+          }
           const row = await tx.libraryEntry.upsert({
             where: {
               userId_seriesId: { userId: op.data.userId, seriesId: op.data.seriesId },
@@ -568,16 +663,15 @@ export class PrismaWriter implements ImportWriter {
               rating: op.data.rating,
               notes: op.data.notes,
               joinedAt: op.data.joinedAt,
+              updatedAt: op.data.updatedAt,
             },
-            update:
-              op.mode === "attach"
-                ? {}
-                : {
-                    status: op.data.status,
-                    currentChapter: op.data.currentChapter,
-                    rating: op.data.rating,
-                    notes: op.data.notes,
-                  },
+            update: {
+              status: op.data.status,
+              currentChapter: op.data.currentChapter,
+              rating: op.data.rating,
+              notes: op.data.notes,
+              updatedAt: op.data.updatedAt,
+            },
             select: { id: true },
           });
           await recordMapping(tx, this.runId, "user_series", op.v1Id, "LibraryEntry", row.id);
@@ -592,6 +686,10 @@ export class PrismaWriter implements ImportWriter {
     await prisma.$transaction(
       async (tx) => {
         for (const op of ops) {
+          if (op.mode === "attach" && op.existingId) {
+            await recordMapping(tx, this.runId, "series_rips", op.v1Id, "Source", op.existingId);
+            continue;
+          }
           const cookieEnc = op.data.cookie === null ? null : toBytes(encryptSecret(op.data.cookie));
           const fields = {
             pluginId: op.data.pluginId,
@@ -607,11 +705,12 @@ export class PrismaWriter implements ImportWriter {
             autoSyncMode: op.data.autoSyncMode,
             autoSyncIntervalMinutes: op.data.autoSyncIntervalMinutes,
             autoSyncRequestedAt: op.data.autoSyncRequestedAt,
+            updatedAt: op.data.updatedAt,
           };
           const row = await tx.source.upsert({
             where: { seriesId: op.data.seriesId },
             create: { seriesId: op.data.seriesId, ...fields },
-            update: op.mode === "attach" ? {} : fields,
+            update: fields,
             select: { id: true },
           });
           await recordMapping(tx, this.runId, "series_rips", op.v1Id, "Source", row.id);
@@ -636,7 +735,7 @@ export class PrismaWriter implements ImportWriter {
         return { action: "skipped", bytes: 0 };
       }
       const bytes = await copyTree(request.sourceDir, target);
-      return { action: "copied", bytes };
+      return { action: bytes > 0 ? "copied" : "skipped", bytes };
     } catch (error) {
       return {
         action: "failed",
@@ -647,7 +746,16 @@ export class PrismaWriter implements ImportWriter {
   }
 
   /** `planned` is what a dry run would have guessed; the real thing measures. */
-  async ingestSeries(seriesId: string): Promise<IngestCounts> {
+  async ingestSeries(seriesId: string, planned: PlannedIngest): Promise<IngestCounts> {
+    if (planned.unchanged) {
+      return {
+        chaptersCreated: 0,
+        chaptersUpdated: 0,
+        pagesCreated: 0,
+        pagesUpdated: 0,
+        warnings: [],
+      };
+    }
     const before = await prisma.page.count({ where: { chapter: { seriesId } } });
     const result: IngestResult = await ingestManifest(seriesId, { reason: "import" });
     const after = await prisma.page.count({ where: { chapter: { seriesId } } });
@@ -666,6 +774,17 @@ export class PrismaWriter implements ImportWriter {
     await prisma.$transaction(
       async (tx) => {
         for (const op of ops) {
+          if (op.mode === "attach" && op.existingId) {
+            await recordMapping(
+              tx,
+              this.runId,
+              "reader_progress",
+              op.v1Id,
+              "ReadingPosition",
+              op.existingId,
+            );
+            continue;
+          }
           const row = await tx.readingPosition.upsert({
             where: { userId_seriesId: { userId: op.data.userId, seriesId: op.data.seriesId } },
             create: {
@@ -673,11 +792,13 @@ export class PrismaWriter implements ImportWriter {
               seriesId: op.data.seriesId,
               chapterId: op.data.chapterId,
               pageIndex: op.data.pageIndex,
+              updatedAt: op.data.updatedAt,
             },
-            update:
-              op.mode === "attach"
-                ? {}
-                : { chapterId: op.data.chapterId, pageIndex: op.data.pageIndex },
+            update: {
+              chapterId: op.data.chapterId,
+              pageIndex: op.data.pageIndex,
+              updatedAt: op.data.updatedAt,
+            },
             select: { id: true },
           });
           await recordMapping(
@@ -722,6 +843,17 @@ export class PrismaWriter implements ImportWriter {
     if (ops.length === 0) return;
     await prisma.$transaction(async (tx) => {
       for (const op of ops) {
+        if (op.mode === "attach" && op.existingId) {
+          await recordMapping(
+            tx,
+            this.runId,
+            "site_credentials",
+            op.v1Id,
+            "PluginCredential",
+            op.existingId,
+          );
+          continue;
+        }
         const cookieEnc = op.data.cookie === null ? null : toBytes(encryptSecret(op.data.cookie));
         const row = await tx.pluginCredential.upsert({
           where: {
@@ -732,8 +864,9 @@ export class PrismaWriter implements ImportWriter {
             host: op.data.host,
             cookieEnc,
             userAgent: op.data.userAgent,
+            updatedAt: op.data.updatedAt,
           },
-          update: op.mode === "attach" ? {} : { cookieEnc, userAgent: op.data.userAgent },
+          update: { cookieEnc, userAgent: op.data.userAgent, updatedAt: op.data.updatedAt },
           select: { id: true },
         });
         await recordMapping(
@@ -861,18 +994,37 @@ export class NoopWriter implements ImportWriter {
   }
 
   async materialize(request: MaterializeRequest): Promise<MaterializeResult> {
-    const bytes = await measureDirectory(request.sourceDir);
-    this.record({ op: "files", detail: `${request.mode} ${request.sourceDir}` });
-    return { action: request.mode === "link" ? "linked" : "copied", bytes };
+    const target = libraryDir(request.seriesId);
+    if (request.mode === "link") {
+      if (await pathExists(target)) return { action: "skipped", bytes: 0 };
+      this.record({ op: "files", detail: `link ${request.sourceDir}` });
+      return { action: "linked", bytes: 0 };
+    }
+    if (await alreadyMaterialized(request.sourceDir, target)) {
+      return { action: "skipped", bytes: 0 };
+    }
+    const bytes = await measureCopyDelta(request.sourceDir, target);
+    if (bytes === 0) return { action: "skipped", bytes: 0 };
+    this.record({ op: "files", detail: `copy ${request.sourceDir}` });
+    return { action: "copied", bytes };
   }
 
   async ingestSeries(seriesId: string, planned: PlannedIngest): Promise<IngestCounts> {
+    if (planned.unchanged) {
+      return {
+        chaptersCreated: 0,
+        chaptersUpdated: 0,
+        pagesCreated: 0,
+        pagesUpdated: 0,
+        warnings: [],
+      };
+    }
     this.record({ op: "ingest", detail: seriesId });
     return {
-      chaptersCreated: Math.max(0, planned.chapters - planned.existingChapters),
-      chaptersUpdated: Math.min(planned.chapters, planned.existingChapters),
-      pagesCreated: Math.max(0, planned.pages - planned.existingPages),
-      pagesUpdated: Math.min(planned.pages, planned.existingPages),
+      chaptersCreated: planned.chaptersCreated,
+      chaptersUpdated: planned.chaptersUpdated,
+      pagesCreated: planned.pagesCreated,
+      pagesUpdated: planned.pagesUpdated,
       warnings: [],
     };
   }

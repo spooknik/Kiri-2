@@ -282,6 +282,14 @@ export class V1Client {
         "That database has no _prisma_migrations table — it is not a Kiri 1.x database.",
       );
     }
+    if ((await this.tableExists("import_mapping")) && (await this.tableExists("library_entry"))) {
+      throw new V1PreflightError(
+        "V1_IS_V2_DATABASE",
+        "That connection string points to a Kiri 2 database (probably this instance). " +
+          "In Docker, if both stacks name their Postgres service 'db', use Kiri 1's container name " +
+          "(e.g. readingtracker-db-1) as the host instead.",
+      );
+    }
     const migrationRows = await this.rows<{ migration_name: string }>(
       `SELECT "migration_name" FROM "_prisma_migrations"
         WHERE "rolled_back_at" IS NULL AND "finished_at" IS NOT NULL

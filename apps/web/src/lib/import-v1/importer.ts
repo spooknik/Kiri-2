@@ -39,6 +39,7 @@ import type {
 import { V1_IMPORT_TABLES } from "@/lib/contracts/import-v1";
 import { normalizeManifest, type Manifest } from "@/lib/content/manifest";
 import { MANIFEST_FILE } from "@/lib/content/store";
+import { decryptSecret } from "@/lib/crypto";
 import { prisma } from "@/lib/prisma";
 import { normalizeTags, sanitizePathSegment, toSortTitle } from "@/lib/text";
 import {
@@ -162,6 +163,7 @@ export async function runV1Import(
     sources: 0,
     copied: 0,
     linked: 0,
+    skipped: 0,
     failed: 0,
     bytes: 0,
     manifestsMissing: 0,
@@ -242,6 +244,7 @@ export async function runV1Import(
         displayName: true,
         optimizerFormat: true,
         optimizerQuality: true,
+        updatedAt: true,
       },
     });
     const usersByEmail = new Map(existingUsers.map((row) => [normalizeEmail(row.email), row]));
@@ -268,14 +271,16 @@ export async function runV1Import(
 
     const userOps: UserWrite[] = [];
     const seenNewEmails = new Set<string>();
+    const userLabelByV1Id = new Map<string, string>();
     for (const user of v1Users) {
       counts.users.read += 1;
       const email = normalizeEmail(user.email);
-      const mappedId = mappings.users.get(user.id);
-      const mapped = mappedId ? usersById.get(mappedId) : undefined;
+      userLabelByV1Id.set(user.id, user.display_name || email);
+      const mappedEntry = mappings.users.get(user.id);
+      const mapped = mappedEntry ? usersById.get(mappedEntry.v2Id) : undefined;
       const byEmail = usersByEmail.get(email);
       const existing = mapped ?? byEmail ?? null;
-      const mode = mapped ? "update" : existing ? "attach" : "create";
+      let mode: "create" | "update" | "attach" = mapped ? "update" : existing ? "attach" : "create";
       if (mode === "create") {
         if (seenNewEmails.has(email)) {
           counts.users.skipped += 1;
@@ -300,16 +305,33 @@ export async function runV1Import(
         emailVerified: false,
         createdAt: user.created_at,
       };
-      if (mode === "create") counts.users.created += 1;
-      else if (mode === "attach") counts.users.reused += 1;
-      else if (
-        existing &&
-        (existing.name !== data.name ||
+      if (mode === "create") {
+        counts.users.created += 1;
+      } else if (mode === "attach") {
+        counts.users.reused += 1;
+      } else if (existing && mappedEntry) {
+        const changed =
+          existing.name !== data.name ||
           existing.displayName !== data.displayName ||
           existing.optimizerFormat !== data.optimizerFormat ||
-          existing.optimizerQuality !== data.optimizerQuality)
-      ) {
-        counts.users.updated += 1;
+          existing.optimizerQuality !== data.optimizerQuality;
+        if (!changed) {
+          mode = "attach";
+          counts.users.reused += 1;
+        } else if (existing.updatedAt.getTime() > mappedEntry.createdAt.getTime() + 5_000) {
+          // V1 users have no updated_at column; if the V2 user row was edited
+          // after the original import, preserve the V2 profile settings.
+          mode = "attach";
+          counts.users.reused += 1;
+          warn({
+            code: "KEPT_NEWER_V2_VALUE",
+            message: `Kept newer V2 profile for ${existing.email} ("${existing.displayName}", ${existing.optimizerFormat}/${existing.optimizerQuality}) over V1 ("${data.displayName}", ${data.optimizerFormat}/${data.optimizerQuality}).`,
+            v1Table: "users",
+            v1Id: user.id,
+          });
+        } else {
+          counts.users.updated += 1;
+        }
       } else {
         counts.users.reused += 1;
       }
@@ -432,24 +454,32 @@ export async function runV1Import(
         createdAt: series.created_at,
       };
 
-      const mappedId = mappings.series.get(series.id);
-      const mapped = mappedId ? seriesById.get(mappedId) : undefined;
+      const mappedEntry = mappings.series.get(series.id);
+      const mapped = mappedEntry ? seriesById.get(mappedEntry.v2Id) : undefined;
       const titleKey = `${series.title.trim().toLowerCase()}\u0000${ownerId}`;
       const dedupedId =
         (series.mal_id !== null ? seriesByMalId.get(series.mal_id) : undefined) ??
         seriesByTitleCreator.get(titleKey);
       const existing = mapped ?? (dedupedId ? seriesById.get(dedupedId) : undefined) ?? null;
-      const mode = mapped ? "update" : existing ? "attach" : "create";
+      let mode: "create" | "update" | "attach" = mapped ? "update" : existing ? "attach" : "create";
 
-      if (mode === "create") counts.series.created += 1;
-      else if (mode === "attach") counts.series.reused += 1;
-      else if (existing && seriesChanged(existing, data)) counts.series.updated += 1;
-      else counts.series.reused += 1;
+      if (mode === "create") {
+        counts.series.created += 1;
+      } else if (mode === "attach") {
+        counts.series.reused += 1;
+      } else if (existing && seriesChanged(existing, data)) {
+        counts.series.updated += 1;
+      } else {
+        mode = "attach";
+        counts.series.reused += 1;
+      }
 
       seriesOps.push({ v1Id: series.id, mode, existingId: existing?.id ?? null, data });
       coverPlans.push({ v1Id: series.id, url: cover.kind === "local" ? series.id : null });
     }
 
+    const seriesTitleById = new Map<string, string>();
+    for (const row of existingSeries) seriesTitleById.set(row.id, row.title);
     const seriesIds = new Map<string, string>();
     let seriesDone = 0;
     for (const batch of chunk(seriesOps, SERIES_BATCH)) {
@@ -460,6 +490,7 @@ export async function runV1Import(
         // key do not both create a series.
         const op = batch.find((candidate) => candidate.v1Id === v1Id);
         if (op) {
+          if (!seriesTitleById.has(v2Id)) seriesTitleById.set(v2Id, op.data.title);
           if (op.data.malId !== null && !seriesByMalId.has(op.data.malId)) {
             seriesByMalId.set(op.data.malId, v2Id);
           }
@@ -516,11 +547,30 @@ export async function runV1Import(
     /* ---------------------------------------------------------------- */
     await progress({ phase: "entries", current: 0, total: v1UserSeries.length });
     const importedSeriesIds = [...seriesIds.values()];
-    const existingEntries = new Map<string, { id: string }>();
+    const existingEntries = new Map<
+      string,
+      {
+        id: string;
+        status: string;
+        currentChapter: number;
+        rating: number | null;
+        notes: string | null;
+        updatedAt: Date;
+      }
+    >();
     for (const ids of chunk(importedSeriesIds, LOOKUP_CHUNK)) {
       const rows = await prisma.libraryEntry.findMany({
         where: { seriesId: { in: ids } },
-        select: { id: true, userId: true, seriesId: true },
+        select: {
+          id: true,
+          userId: true,
+          seriesId: true,
+          status: true,
+          currentChapter: true,
+          rating: true,
+          notes: true,
+          updatedAt: true,
+        },
       });
       for (const row of rows) existingEntries.set(`${row.userId}\u0000${row.seriesId}`, row);
     }
@@ -534,24 +584,59 @@ export async function runV1Import(
         counts.libraryEntries.skipped += 1;
         continue;
       }
+      const data = {
+        userId,
+        seriesId,
+        status: mapReadingStatus(entry.status),
+        currentChapter: entry.current_chapter,
+        rating: entry.rating,
+        notes: entry.notes,
+        joinedAt: entry.joined_at,
+        updatedAt: entry.updated_at,
+      };
       const mapped = mappings.userSeries.get(entry.id);
       const existing = existingEntries.get(`${userId}\u0000${seriesId}`);
-      const mode = mapped ? "update" : existing ? "attach" : "create";
-      if (mode === "create") counts.libraryEntries.created += 1;
-      else if (mode === "attach") counts.libraryEntries.reused += 1;
-      else counts.libraryEntries.updated += 1;
+      let mode: "create" | "update" | "attach" = mapped
+        ? existing
+          ? "update"
+          : "create"
+        : existing
+          ? "attach"
+          : "create";
+      if (mode === "create") {
+        counts.libraryEntries.created += 1;
+      } else if (mode === "attach") {
+        counts.libraryEntries.reused += 1;
+      } else if (existing) {
+        const changed =
+          existing.status !== data.status ||
+          existing.currentChapter !== data.currentChapter ||
+          existing.rating !== data.rating ||
+          existing.notes !== data.notes;
+        if (!changed) {
+          mode = "attach";
+          counts.libraryEntries.reused += 1;
+        } else if (entry.updated_at.getTime() > existing.updatedAt.getTime()) {
+          counts.libraryEntries.updated += 1;
+        } else {
+          mode = "attach";
+          counts.libraryEntries.reused += 1;
+          const userLabel = userLabelByV1Id.get(entry.user_id) ?? entry.user_id;
+          const title = seriesTitleById.get(seriesId) ?? entry.series_id;
+          warn({
+            code: "KEPT_NEWER_V2_VALUE",
+            message: `Kept newer V2 library entry for ${userLabel} on "${title}" (V2 ch ${existing.currentChapter} ${existing.status} vs V1 ch ${data.currentChapter} ${data.status}).`,
+            v1Table: "user_series",
+            v1Id: entry.id,
+            seriesId,
+          });
+        }
+      }
       entryOps.push({
         v1Id: entry.id,
         mode,
-        data: {
-          userId,
-          seriesId,
-          status: mapReadingStatus(entry.status),
-          currentChapter: entry.current_chapter,
-          rating: entry.rating,
-          notes: entry.notes,
-          joinedAt: entry.joined_at,
-        },
+        existingId: existing?.id ?? null,
+        data,
       });
     }
     await writer.writeLibraryEntries(entryOps);
@@ -570,11 +655,45 @@ export async function runV1Import(
       }
     }
 
-    const existingSources = new Map<string, { id: string }>();
+    const existingSources = new Map<
+      string,
+      {
+        id: string;
+        pluginId: string | null;
+        normalizedUrl: string | null;
+        slug: string | null;
+        status: string;
+        cookieEnc: Uint8Array | null;
+        userAgent: string | null;
+        cookieUpdatedAt: Date | null;
+        lastError: string | null;
+        lastSyncedAt: Date | null;
+        autoSyncMode: string;
+        autoSyncIntervalMinutes: number | null;
+        autoSyncRequestedAt: Date | null;
+        updatedAt: Date;
+      }
+    >();
     for (const ids of chunk(importedSeriesIds, LOOKUP_CHUNK)) {
       const rows = await prisma.source.findMany({
         where: { seriesId: { in: ids } },
-        select: { id: true, seriesId: true },
+        select: {
+          id: true,
+          seriesId: true,
+          pluginId: true,
+          normalizedUrl: true,
+          slug: true,
+          status: true,
+          cookieEnc: true,
+          userAgent: true,
+          cookieUpdatedAt: true,
+          lastError: true,
+          lastSyncedAt: true,
+          autoSyncMode: true,
+          autoSyncIntervalMinutes: true,
+          autoSyncRequestedAt: true,
+          updatedAt: true,
+        },
       });
       for (const row of rows) existingSources.set(row.seriesId, row);
     }
@@ -606,32 +725,61 @@ export async function runV1Import(
           seriesId,
         });
       }
+      const data = {
+        seriesId,
+        pluginId,
+        normalizedUrl: rip.normalized_url,
+        slug: ripSlugFromOutputDir(rip.output_dir),
+        status: mapRipStatus(rip.status, pluginId !== null),
+        configJson: { v1Site: site },
+        cookie: cookie.cookie,
+        userAgent: cookie.userAgent,
+        cookieUpdatedAt: cookie.cookie === null ? null : rip.cookie_updated_at,
+        lastError: rip.last_error,
+        lastSyncedAt: rip.last_synced_at,
+        autoSyncMode: mapAutoSyncMode(rip.auto_sync_mode),
+        autoSyncIntervalMinutes: rip.auto_sync_interval_minutes,
+        autoSyncRequestedAt: rip.auto_sync_requested_at,
+        updatedAt: rip.updated_at,
+      };
       const mapped = mappings.seriesRips.get(rip.id);
       const existing = existingSources.get(seriesId);
-      const mode = mapped ? "update" : existing ? "attach" : "create";
-      if (mode === "create") counts.sources.created += 1;
-      else if (mode === "attach") counts.sources.reused += 1;
-      else counts.sources.updated += 1;
+      let mode: "create" | "update" | "attach" = mapped
+        ? existing
+          ? "update"
+          : "create"
+        : existing
+          ? "attach"
+          : "create";
+      if (mode === "create") {
+        counts.sources.created += 1;
+      } else if (mode === "attach") {
+        counts.sources.reused += 1;
+      } else if (existing) {
+        if (!sourceChanged(existing, data)) {
+          mode = "attach";
+          counts.sources.reused += 1;
+        } else if (rip.updated_at.getTime() > existing.updatedAt.getTime()) {
+          counts.sources.updated += 1;
+        } else {
+          mode = "attach";
+          counts.sources.reused += 1;
+          const title = seriesTitleById.get(seriesId) ?? rip.series_id;
+          warn({
+            code: "KEPT_NEWER_V2_VALUE",
+            message: `Kept newer V2 source config for "${title}" (${existing.status}) over older V1 rip (${data.status}).`,
+            v1Table: "series_rips",
+            v1Id: rip.id,
+            seriesId,
+          });
+        }
+      }
 
       sourceOps.push({
         v1Id: rip.id,
         mode,
-        data: {
-          seriesId,
-          pluginId,
-          normalizedUrl: rip.normalized_url,
-          slug: ripSlugFromOutputDir(rip.output_dir),
-          status: mapRipStatus(rip.status, pluginId !== null),
-          configJson: { v1Site: site },
-          cookie: cookie.cookie,
-          userAgent: cookie.userAgent,
-          cookieUpdatedAt: cookie.cookie === null ? null : rip.cookie_updated_at,
-          lastError: rip.last_error,
-          lastSyncedAt: rip.last_synced_at,
-          autoSyncMode: mapAutoSyncMode(rip.auto_sync_mode),
-          autoSyncIntervalMinutes: rip.auto_sync_interval_minutes,
-          autoSyncRequestedAt: rip.auto_sync_requested_at,
-        },
+        existingId: existing?.id ?? null,
+        data,
       });
     }
     await writer.writeSources(sourceOps);
@@ -641,8 +789,34 @@ export async function runV1Import(
     /* 7 + 8. Files and manifest ingest                                 */
     /* ---------------------------------------------------------------- */
     await progress({ phase: "files", current: 0, total: v1Rips.length });
+    // Pre-load existing V2 chapters so both dry-run and real-run accurately
+    // distinguish unchanged chapters/pages from creations and updates, and so
+    // dry-run reading positions resolve real existing chapter ids.
+    const existingChaptersBySeries = new Map<
+      string,
+      Map<string, { id: string; title: string; pageCount: number }>
+    >();
+    for (const ids of chunk(importedSeriesIds, LOOKUP_CHUNK)) {
+      const rows = await prisma.chapter.findMany({
+        where: { seriesId: { in: ids } },
+        select: { id: true, seriesId: true, slug: true, title: true, pageCount: true },
+      });
+      for (const row of rows) {
+        const bySlug =
+          existingChaptersBySeries.get(row.seriesId) ??
+          new Map<string, { id: string; title: string; pageCount: number }>();
+        bySlug.set(row.slug, { id: row.id, title: row.title, pageCount: row.pageCount });
+        existingChaptersBySeries.set(row.seriesId, bySlug);
+      }
+    }
+
     /** seriesId -> chapter slug -> chapter id (real, or a placeholder in dry runs). */
     const chapterIds = new Map<string, Map<string, string>>();
+    for (const [seriesId, bySlug] of existingChaptersBySeries) {
+      const slugMap = new Map<string, string>();
+      for (const [slug, ch] of bySlug) slugMap.set(slug, ch.id);
+      chapterIds.set(seriesId, slugMap);
+    }
     let ripsDone = 0;
 
     for (const rip of v1Rips) {
@@ -680,6 +854,7 @@ export async function runV1Import(
       content.bytes += outcome.bytes;
       if (outcome.action === "copied") content.copied += 1;
       else if (outcome.action === "linked") content.linked += 1;
+      else if (outcome.action === "skipped") content.skipped += 1;
       else if (outcome.action === "failed") {
         content.failed += 1;
         warn({
@@ -705,18 +880,38 @@ export async function runV1Import(
         continue;
       }
 
+      const existingChapters = existingChaptersBySeries.get(seriesId);
       let plannedPages = 0;
+      let chaptersCreated = 0;
+      let chaptersUpdated = 0;
+      let pagesCreated = 0;
+      let pagesUpdated = 0;
       for (const chapter of manifest.chapters) {
+        let onDisk = 0;
         for (const image of chapter.images) {
-          if (await fileExists(v1PagePath(sourceDir, chapter.slug, image.file))) plannedPages += 1;
+          if (await fileExists(v1PagePath(sourceDir, chapter.slug, image.file))) onDisk += 1;
+        }
+        plannedPages += onDisk;
+        const existingCh = existingChapters?.get(chapter.slug);
+        if (!existingCh) {
+          chaptersCreated += 1;
+          pagesCreated += onDisk;
+        } else if (
+          outcome.action !== "skipped" ||
+          existingCh.pageCount !== onDisk ||
+          existingCh.title !== chapter.title
+        ) {
+          chaptersUpdated += 1;
+          pagesCreated += Math.max(0, onDisk - existingCh.pageCount);
+          pagesUpdated += Math.min(onDisk, existingCh.pageCount);
         }
       }
-      const [existingChapters, existingPages] = options.dryRun
-        ? await Promise.all([
-            prisma.chapter.count({ where: { seriesId } }),
-            prisma.page.count({ where: { chapter: { seriesId } } }),
-          ])
-        : [0, 0];
+      const unchanged =
+        outcome.action === "skipped" &&
+        chaptersCreated === 0 &&
+        chaptersUpdated === 0 &&
+        pagesCreated === 0 &&
+        pagesUpdated === 0;
 
       counts.chapters.read += manifest.chapters.length;
       counts.pages.read += plannedPages;
@@ -724,10 +919,11 @@ export async function runV1Import(
       let ingested: Awaited<ReturnType<typeof writer.ingestSeries>>;
       try {
         ingested = await writer.ingestSeries(seriesId, {
-          chapters: manifest.chapters.length,
-          pages: plannedPages,
-          existingChapters,
-          existingPages,
+          chaptersCreated,
+          chaptersUpdated,
+          pagesCreated,
+          pagesUpdated,
+          unchanged,
         });
       } catch (err) {
         content.failed += 1;
@@ -762,10 +958,12 @@ export async function runV1Import(
         });
       }
 
-      // Placeholder ids in a dry run: nothing is written, but the position step
-      // still has to answer "does this chapter slug exist?".
-      const slugs = new Map<string, string>();
-      for (const chapter of manifest.chapters) slugs.set(chapter.slug, randomUUID());
+      // Keep real existing chapter ids where present; mint placeholders only for
+      // newly planned chapters in dry runs so reading positions resolve cleanly.
+      const slugs = chapterIds.get(seriesId) ?? new Map<string, string>();
+      for (const chapter of manifest.chapters) {
+        if (!slugs.has(chapter.slug)) slugs.set(chapter.slug, randomUUID());
+      }
       chapterIds.set(seriesId, slugs);
 
       await progress({
@@ -795,13 +993,38 @@ export async function runV1Import(
     /* 9. Reading positions                                             */
     /* ---------------------------------------------------------------- */
     await progress({ phase: "positions", current: 0, total: v1Progress.length });
-    const existingPositions = new Map<string, { id: string }>();
+    const existingPositions = new Map<
+      string,
+      {
+        id: string;
+        chapterId: string | null;
+        chapterSlug: string | null;
+        pageIndex: number;
+        updatedAt: Date;
+      }
+    >();
     for (const ids of chunk(importedSeriesIds, LOOKUP_CHUNK)) {
       const rows = await prisma.readingPosition.findMany({
         where: { seriesId: { in: ids } },
-        select: { id: true, userId: true, seriesId: true },
+        select: {
+          id: true,
+          userId: true,
+          seriesId: true,
+          chapterId: true,
+          pageIndex: true,
+          updatedAt: true,
+          chapter: { select: { slug: true } },
+        },
       });
-      for (const row of rows) existingPositions.set(`${row.userId}\u0000${row.seriesId}`, row);
+      for (const row of rows) {
+        existingPositions.set(`${row.userId}\u0000${row.seriesId}`, {
+          id: row.id,
+          chapterId: row.chapterId,
+          chapterSlug: row.chapter?.slug ?? null,
+          pageIndex: row.pageIndex,
+          updatedAt: row.updatedAt,
+        });
+      }
     }
 
     const positionOps: PositionWrite[] = [];
@@ -826,13 +1049,44 @@ export async function runV1Import(
       }
       const mapped = mappings.readerProgress.get(position.id);
       const existing = existingPositions.get(`${userId}\u0000${seriesId}`);
-      const mode = mapped ? "update" : existing ? "attach" : "create";
-      if (mode === "create") counts.positions.created += 1;
-      else if (mode === "attach") counts.positions.reused += 1;
-      else counts.positions.updated += 1;
+      let mode: "create" | "update" | "attach" = mapped
+        ? existing
+          ? "update"
+          : "create"
+        : existing
+          ? "attach"
+          : "create";
+      if (mode === "create") {
+        counts.positions.created += 1;
+      } else if (mode === "attach") {
+        counts.positions.reused += 1;
+      } else if (existing) {
+        const targetSlug = chapterId === null ? null : slug || null;
+        const changed =
+          existing.chapterSlug !== targetSlug || existing.pageIndex !== position.page_index;
+        if (!changed) {
+          mode = "attach";
+          counts.positions.reused += 1;
+        } else if (position.updated_at.getTime() > existing.updatedAt.getTime()) {
+          counts.positions.updated += 1;
+        } else {
+          mode = "attach";
+          counts.positions.reused += 1;
+          const userLabel = userLabelByV1Id.get(position.user_id) ?? position.user_id;
+          const title = seriesTitleById.get(seriesId) ?? position.series_id;
+          warn({
+            code: "KEPT_NEWER_V2_VALUE",
+            message: `Kept newer V2 reading position for ${userLabel} on "${title}" (V2 ${existing.chapterSlug ?? "none"} p.${existing.pageIndex} vs V1 ${targetSlug ?? "none"} p.${position.page_index}).`,
+            v1Table: "reader_progress",
+            v1Id: position.id,
+            seriesId,
+          });
+        }
+      }
       positionOps.push({
         v1Id: position.id,
         mode,
+        existingId: existing?.id ?? null,
         data: {
           userId,
           seriesId,
@@ -884,32 +1138,74 @@ export async function runV1Import(
       });
     }
     await writer.writeNotifications(notificationOps);
+    await progress({
+      phase: "notifications",
+      current: v1Notifications.length,
+      total: v1Notifications.length,
+    });
 
     /* ---------------------------------------------------------------- */
     /* 11. Settings                                                     */
     /* ---------------------------------------------------------------- */
     if (v1Settings) {
       counts.settings.read = 1;
-      const already = await prisma.appSetting.findUnique({
-        where: { id: "global" },
-        select: { id: true },
-      });
-      if (already) counts.settings.updated = 1;
-      else counts.settings.created = 1;
-      await writer.writeSettings({
+      const nextSettings = {
         autoSyncEnabled: v1Settings.auto_sync_enabled,
         autoSyncIntervalMinutes: v1Settings.auto_sync_interval_minutes,
         verbosePluginLogging: v1Settings.verbose_rip_logging,
+      };
+      const already = await prisma.appSetting.findUnique({
+        where: { id: "global" },
+        select: {
+          id: true,
+          autoSyncEnabled: true,
+          autoSyncIntervalMinutes: true,
+          verbosePluginLogging: true,
+          updatedAt: true,
+        },
       });
+      if (!already) {
+        counts.settings.created = 1;
+        await writer.writeSettings(nextSettings);
+      } else {
+        const changed =
+          already.autoSyncEnabled !== nextSettings.autoSyncEnabled ||
+          already.autoSyncIntervalMinutes !== nextSettings.autoSyncIntervalMinutes ||
+          already.verbosePluginLogging !== nextSettings.verbosePluginLogging;
+        if (!changed) {
+          counts.settings.reused = 1;
+        } else if (v1Settings.updated_at.getTime() > already.updatedAt.getTime()) {
+          counts.settings.updated = 1;
+          await writer.writeSettings(nextSettings);
+        } else {
+          counts.settings.reused = 1;
+          warn({
+            code: "KEPT_NEWER_V2_VALUE",
+            message: "Kept newer V2 app settings over older V1 settings.",
+            v1Table: "app_settings",
+            v1Id: v1Settings.id,
+          });
+        }
+      }
     }
 
     /* ---------------------------------------------------------------- */
     /* 12. Plugin credentials                                           */
     /* ---------------------------------------------------------------- */
-    const existingCredentials = new Map<string, { id: string }>();
+    const existingCredentials = new Map<
+      string,
+      { id: string; cookieEnc: Uint8Array | null; userAgent: string | null; updatedAt: Date }
+    >();
     if (v1Credentials.length > 0) {
       const rows = await prisma.pluginCredential.findMany({
-        select: { id: true, pluginId: true, host: true },
+        select: {
+          id: true,
+          pluginId: true,
+          host: true,
+          cookieEnc: true,
+          userAgent: true,
+          updatedAt: true,
+        },
       });
       for (const row of rows) existingCredentials.set(`${row.pluginId}\u0000${row.host}`, row);
     }
@@ -948,16 +1244,50 @@ export async function runV1Import(
       const host = hosts.includes(credential.site)
         ? credential.site
         : (hosts[0] ?? credential.site);
+      const data = {
+        pluginId,
+        host,
+        cookie: cookie.cookie,
+        userAgent: cookie.userAgent,
+        updatedAt: credential.updated_at,
+      };
       const mapped = mappings.siteCredentials.get(credential.id);
       const existing = existingCredentials.get(`${pluginId}\u0000${host}`);
-      const mode = mapped ? "update" : existing ? "attach" : "create";
-      if (mode === "create") counts.credentials.created += 1;
-      else if (mode === "attach") counts.credentials.reused += 1;
-      else counts.credentials.updated += 1;
+      let mode: "create" | "update" | "attach" = mapped
+        ? existing
+          ? "update"
+          : "create"
+        : existing
+          ? "attach"
+          : "create";
+      if (mode === "create") {
+        counts.credentials.created += 1;
+      } else if (mode === "attach") {
+        counts.credentials.reused += 1;
+      } else if (existing) {
+        const existingCookie = existing.cookieEnc ? decryptSecret(existing.cookieEnc) : null;
+        const changed = existingCookie !== data.cookie || existing.userAgent !== data.userAgent;
+        if (!changed) {
+          mode = "attach";
+          counts.credentials.reused += 1;
+        } else if (credential.updated_at.getTime() > existing.updatedAt.getTime()) {
+          counts.credentials.updated += 1;
+        } else {
+          mode = "attach";
+          counts.credentials.reused += 1;
+          warn({
+            code: "KEPT_NEWER_V2_VALUE",
+            message: `Kept newer V2 credential for "${host}" over older V1 cookie.`,
+            v1Table: "site_credentials",
+            v1Id: credential.id,
+          });
+        }
+      }
       credentialOps.push({
         v1Id: credential.id,
         mode,
-        data: { pluginId, host, cookie: cookie.cookie, userAgent: cookie.userAgent },
+        existingId: existing?.id ?? null,
+        data,
       });
     }
     await writer.writeCredentials(credentialOps);
@@ -999,7 +1329,12 @@ export async function runV1Import(
       counts.jobs.skipped = counts.jobs.read;
     }
 
-    await progress({ phase: "report", message: "Assembling the report" });
+    await progress({
+      phase: "complete",
+      current: 1,
+      total: 1,
+      message: options.dryRun ? "Dry run complete" : "Import complete",
+    });
   } finally {
     await client.close();
   }
@@ -1026,21 +1361,26 @@ export async function runV1Import(
 /* Support                                                                    */
 /* -------------------------------------------------------------------------- */
 
+interface MappingEntry {
+  v2Id: string;
+  createdAt: Date;
+}
+
 interface MappingIndex {
-  users: Map<string, string>;
-  series: Map<string, string>;
-  userSeries: Map<string, string>;
-  seriesRips: Map<string, string>;
-  readerProgress: Map<string, string>;
-  notifications: Map<string, string>;
-  siteCredentials: Map<string, string>;
-  ripJobs: Map<string, string>;
+  users: Map<string, MappingEntry>;
+  series: Map<string, MappingEntry>;
+  userSeries: Map<string, MappingEntry>;
+  seriesRips: Map<string, MappingEntry>;
+  readerProgress: Map<string, MappingEntry>;
+  notifications: Map<string, MappingEntry>;
+  siteCredentials: Map<string, MappingEntry>;
+  ripJobs: Map<string, MappingEntry>;
 }
 
 /** Everything a previous run recorded, so this one updates instead of inserts. */
 async function loadMappings(): Promise<MappingIndex> {
   const rows = await prisma.importMapping.findMany({
-    select: { v1Table: true, v1Id: true, v2Id: true },
+    select: { v1Table: true, v1Id: true, v2Id: true, createdAt: true },
   });
   const index: MappingIndex = {
     users: new Map(),
@@ -1052,7 +1392,7 @@ async function loadMappings(): Promise<MappingIndex> {
     siteCredentials: new Map(),
     ripJobs: new Map(),
   };
-  const byTable: Record<string, Map<string, string>> = {
+  const byTable: Record<string, Map<string, MappingEntry>> = {
     users: index.users,
     series: index.series,
     user_series: index.userSeries,
@@ -1062,8 +1402,63 @@ async function loadMappings(): Promise<MappingIndex> {
     site_credentials: index.siteCredentials,
     rip_jobs: index.ripJobs,
   };
-  for (const row of rows) byTable[row.v1Table]?.set(row.v1Id, row.v2Id);
+  for (const row of rows) {
+    byTable[row.v1Table]?.set(row.v1Id, { v2Id: row.v2Id, createdAt: row.createdAt });
+  }
   return index;
+}
+
+function sameDate(a: Date | null, b: Date | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return a.getTime() === b.getTime();
+}
+
+function sourceChanged(
+  existing: {
+    pluginId: string | null;
+    normalizedUrl: string | null;
+    slug: string | null;
+    status: string;
+    cookieEnc: Uint8Array | null;
+    userAgent: string | null;
+    cookieUpdatedAt: Date | null;
+    lastError: string | null;
+    lastSyncedAt: Date | null;
+    autoSyncMode: string;
+    autoSyncIntervalMinutes: number | null;
+    autoSyncRequestedAt: Date | null;
+  },
+  data: {
+    pluginId: string | null;
+    normalizedUrl: string | null;
+    slug: string | null;
+    status: string;
+    cookie: string | null;
+    userAgent: string | null;
+    cookieUpdatedAt: Date | null;
+    lastError: string | null;
+    lastSyncedAt: Date | null;
+    autoSyncMode: string;
+    autoSyncIntervalMinutes: number | null;
+    autoSyncRequestedAt: Date | null;
+  },
+): boolean {
+  const existingCookie = existing.cookieEnc ? decryptSecret(existing.cookieEnc) : null;
+  return (
+    existing.pluginId !== data.pluginId ||
+    existing.normalizedUrl !== data.normalizedUrl ||
+    existing.slug !== data.slug ||
+    existing.status !== data.status ||
+    existingCookie !== data.cookie ||
+    existing.userAgent !== data.userAgent ||
+    !sameDate(existing.cookieUpdatedAt, data.cookieUpdatedAt) ||
+    existing.lastError !== data.lastError ||
+    !sameDate(existing.lastSyncedAt, data.lastSyncedAt) ||
+    existing.autoSyncMode !== data.autoSyncMode ||
+    existing.autoSyncIntervalMinutes !== data.autoSyncIntervalMinutes ||
+    !sameDate(existing.autoSyncRequestedAt, data.autoSyncRequestedAt)
+  );
 }
 
 /**

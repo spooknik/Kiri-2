@@ -194,13 +194,16 @@ and behave exactly like a fresh upload.
 The import is idempotent. Every row it writes is recorded in an `ImportMapping`
 table keyed by `(v1 table, v1 id)`, so a second run:
 
-- **updates** rows it created before, picking up anything you changed in 1.x
-  since;
+- **updates** rows it created before **only when Kiri 1.x is newer**
+  (`v1.updated_at > v2.updated_at`); if you already read ahead or edited an
+  entry, reading position, source, setting or profile in Kiri 2, the newer V2
+  value is preserved and listed under `KEPT_NEWER_V2_VALUE` in the report;
 - **reuses** rows that already existed in Kiri 2 for other reasons — a series
   with the same `mal_id`, a user who had already signed up — recording the link
   without touching their data;
-- **creates** nothing twice, mints no second invite, and copies no file whose
-  target already exists at the same size.
+- **creates** nothing twice, mints no second invite, and skips files that are
+  already up to date (comparing `manifest.json` by content and page images by
+  size + modification time).
 
 The report's `created` / `reused` / `updated` / `skipped` columns say exactly
 which of those happened.
@@ -231,6 +234,7 @@ Common warnings:
 
 | Code                             | What it means                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `KEPT_NEWER_V2_VALUE`            | A row had newer changes in Kiri 2 than in 1.x, so the Kiri 2 value was preserved                            |
 | `MANIFEST_MISSING`               | A rip folder has no readable `manifest.json`; that series imported with no chapters                         |
 | `POSITION_UNRESOLVED`            | A saved reading position pointed at a chapter slug that no longer exists; the position kept its page number |
 | `COOKIE_DROPPED_STALE`           | A per-series cookie was older than 7 days                                                                   |
@@ -242,6 +246,13 @@ Common warnings:
 ---
 
 ## Troubleshooting
+
+**"That connection string points to a Kiri 2 database…"** — in Docker, if both
+Kiri 1 and Kiri 2 name their Postgres service `db`, the hostname `db` inside
+Kiri 2's container resolves to Kiri 2's own database. Use Kiri 1's container
+name (e.g. `readingtracker-db-1`) as the host instead. If the password contains
+reserved URL characters like `%` or `@`, percent-encode them (`%` → `%25`) or
+use **Enter host / password separately** on the admin form.
 
 **"The Kiri 1.x database is missing migration 0017…"** — start the 1.x app once
 so it runs `prisma migrate deploy`, then import.

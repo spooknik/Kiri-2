@@ -66,6 +66,7 @@ export interface V1ImportReport {
     sources: number;
     copied: number;
     linked: number;
+    skipped: number;
     failed: number;
     bytes: number;
     manifestsMissing: number;

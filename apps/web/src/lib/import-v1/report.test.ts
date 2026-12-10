@@ -18,7 +18,15 @@ function report(overrides: Partial<V1ImportReport> = {}): V1ImportReport {
     finishedAt: "2026-01-01T00:00:12.000Z",
     durationMs: 12_000,
     counts,
-    content: { sources: 3, copied: 3, linked: 0, failed: 0, bytes: 2048, manifestsMissing: 1 },
+    content: {
+      sources: 3,
+      copied: 3,
+      linked: 0,
+      skipped: 0,
+      failed: 0,
+      bytes: 2048,
+      manifestsMissing: 1,
+    },
     needsPlugin: [{ site: "mangadex", seriesCount: 2 }],
     invites: [
       {
@@ -52,13 +60,17 @@ describe("formatReportText", () => {
       expect(text).toContain(label);
     }
     expect(text).toMatch(/Series\s+5\s+4\s+1\s+0\s+0/);
-    expect(text).toContain("3 rip directories, 3 copied, 0 linked, 0 failed, 2.0 KB transferred");
+    expect(text).toContain(
+      "3 rip directories, 3 copied, 0 linked, 0 skipped, 0 failed, 2.0 KB transferred",
+    );
     expect(text).toContain("mangadex");
     expect(text).toContain("https://kiri.test/register?invite=tok");
     expect(text).toContain("MANIFEST_MISSING [series_rips rip-1]: no manifest");
   });
 
   it("says loudly when nothing was written", () => {
-    expect(formatReportText(report({ dryRun: true }))).toContain("DRY RUN (nothing was written)");
+    const text = formatReportText(report({ dryRun: true }));
+    expect(text).toContain("DRY RUN (nothing was written)");
+    expect(text).toContain("2.0 KB to transfer");
   });
 });

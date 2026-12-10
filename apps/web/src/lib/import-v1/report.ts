@@ -73,11 +73,13 @@ export function formatReportText(report: V1ImportReport): string {
     );
   }
 
+  const transferLabel = report.dryRun ? "to transfer" : "transferred";
   lines.push("");
   lines.push(
     `Content: ${report.content.sources} rip directories, ` +
       `${report.content.copied} copied, ${report.content.linked} linked, ` +
-      `${report.content.failed} failed, ${formatBytes(report.content.bytes)} transferred, ` +
+      `${report.content.skipped} skipped, ${report.content.failed} failed, ` +
+      `${formatBytes(report.content.bytes)} ${transferLabel}, ` +
       `${report.content.manifestsMissing} manifest(s) missing`,
   );
 

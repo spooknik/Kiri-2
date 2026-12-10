@@ -58,7 +58,13 @@ const TABLE_LABELS: Record<V1ImportTable, string> = {
 const COLUMNS = ["read", "created", "reused", "updated", "skipped"] as const;
 
 interface FormState {
+  connectionMode: "url" | "fields";
   databaseUrl: string;
+  dbHost: string;
+  dbPort: string;
+  dbName: string;
+  dbUser: string;
+  dbPassword: string;
   dataDir: string;
   mode: "copy" | "link";
   dryRun: boolean;
@@ -67,13 +73,38 @@ interface FormState {
 }
 
 const INITIAL: FormState = {
+  connectionMode: "url",
   databaseUrl: "",
+  dbHost: "",
+  dbPort: "5432",
+  dbName: "readingtracker",
+  dbUser: "kiri",
+  dbPassword: "",
   dataDir: "",
   mode: "copy",
   dryRun: true,
   adminEmail: "",
   importJobs: "skip",
 };
+
+function buildDatabaseUrl(form: FormState): string {
+  if (form.connectionMode === "url") return form.databaseUrl.trim();
+  const host = form.dbHost.trim();
+  const port = form.dbPort.trim() || "5432";
+  const db = encodeURIComponent(form.dbName.trim());
+  const user = encodeURIComponent(form.dbUser.trim());
+  const pass = encodeURIComponent(form.dbPassword);
+  const auth = user ? (form.dbPassword ? `${user}:${pass}@` : `${user}@`) : "";
+  return `postgresql://${auth}${host}:${port}/${db}`;
+}
+
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes} m ${Math.round(seconds - minutes * 60)} s`;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -113,7 +144,7 @@ export function ImportV1Form() {
     setStarting(true);
     try {
       const response = await api.post<V1ImportEnqueued>("/api/admin/import-v1", {
-        databaseUrl: form.databaseUrl.trim(),
+        databaseUrl: buildDatabaseUrl(form),
         dataDir: form.dataDir.trim(),
         mode: form.mode,
         dryRun: form.dryRun,
@@ -151,20 +182,96 @@ export function ImportV1Form() {
         </CardHeader>
         <CardContent>
           <form className="flex flex-col gap-4" onSubmit={(event) => void handleSubmit(event)}>
-            <Field
-              label="1.x database URL"
-              htmlFor="v1-database-url"
-              help="postgresql://user:password@host:5432/readingtracker — used read-only and stored encrypted."
-            >
-              <Input
-                type="password"
-                autoComplete="off"
-                placeholder="postgresql://…"
-                value={form.databaseUrl}
-                onChange={(event) => update("databaseUrl", event.target.value)}
-                required
-              />
-            </Field>
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium text-foreground">1.x database connection</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    update("connectionMode", form.connectionMode === "url" ? "fields" : "url")
+                  }
+                  className="focus-ring rounded text-xs font-medium text-primary hover:underline"
+                >
+                  {form.connectionMode === "url"
+                    ? "Enter host / password separately"
+                    : "Paste full URL instead"}
+                </button>
+              </div>
+
+              {form.connectionMode === "url" ? (
+                <Field
+                  label="1.x database URL"
+                  htmlFor="v1-database-url"
+                  help="postgresql://user:password@host:5432/readingtracker — used read-only and stored encrypted. Percent-encode reserved password characters (e.g. % → %25, @ → %40), or switch to separate fields above. In Docker, if both stacks have a 'db' service, use Kiri 1's container name (e.g. readingtracker-db-1) as the host."
+                >
+                  <Input
+                    type="password"
+                    autoComplete="off"
+                    placeholder="postgresql://…"
+                    value={form.databaseUrl}
+                    onChange={(event) => update("databaseUrl", event.target.value)}
+                    required
+                  />
+                </Field>
+              ) : (
+                <div className="flex flex-col gap-3 rounded-md border border-card-border bg-surface-2/50 p-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <Field
+                      label="Host / container name"
+                      htmlFor="v1-db-host"
+                      help="In Docker, use Kiri 1's container name (e.g. readingtracker-db-1) if both stacks have a 'db' service."
+                      className="sm:col-span-2"
+                    >
+                      <Input
+                        placeholder="readingtracker-db-1"
+                        value={form.dbHost}
+                        onChange={(event) => update("dbHost", event.target.value)}
+                        required
+                      />
+                    </Field>
+                    <Field label="Port" htmlFor="v1-db-port">
+                      <Input
+                        inputMode="numeric"
+                        placeholder="5432"
+                        value={form.dbPort}
+                        onChange={(event) => update("dbPort", event.target.value)}
+                        required
+                      />
+                    </Field>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <Field label="Database" htmlFor="v1-db-name">
+                      <Input
+                        placeholder="readingtracker"
+                        value={form.dbName}
+                        onChange={(event) => update("dbName", event.target.value)}
+                        required
+                      />
+                    </Field>
+                    <Field label="Username" htmlFor="v1-db-user">
+                      <Input
+                        placeholder="kiri"
+                        value={form.dbUser}
+                        onChange={(event) => update("dbUser", event.target.value)}
+                        required
+                      />
+                    </Field>
+                    <Field
+                      label="Password"
+                      htmlFor="v1-db-password"
+                      help="Special characters like % are encoded automatically."
+                    >
+                      <Input
+                        type="password"
+                        autoComplete="off"
+                        value={form.dbPassword}
+                        onChange={(event) => update("dbPassword", event.target.value)}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <Field
               label="1.x data directory"
@@ -289,7 +396,12 @@ function JobPanel({ job }: { job: JobView }) {
           </Badge>
         </CardTitle>
         <CardDescription>
-          {job.progress.phase ? (
+          {job.status === "SUCCEEDED" && report ? (
+            <>
+              {report.dryRun ? "Dry run completed" : "Import completed"} in{" "}
+              {formatDuration(report.durationMs)}
+            </>
+          ) : job.progress.phase ? (
             <>
               {job.progress.phase}
               {total > 0 ? ` — ${current}/${total}` : ""}
@@ -358,9 +470,9 @@ function ReportView({ report }: { report: V1ImportReport }) {
 
       <p className="text-sm text-secondary">
         {report.content.sources} rip folder(s): {report.content.copied} copied,{" "}
-        {report.content.linked} linked, {report.content.failed} failed,{" "}
-        {formatBytes(report.content.bytes)} transferred, {report.content.manifestsMissing}{" "}
-        manifest(s) missing.
+        {report.content.linked} linked, {report.content.skipped} skipped, {report.content.failed}{" "}
+        failed, {formatBytes(report.content.bytes)} {report.dryRun ? "to transfer" : "transferred"},{" "}
+        {report.content.manifestsMissing} manifest(s) missing.
       </p>
 
       {report.needsPlugin.length > 0 ? (

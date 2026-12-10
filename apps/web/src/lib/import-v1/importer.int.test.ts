@@ -11,7 +11,7 @@
  * re-run (idempotence), and `--link` into a second data root.
  */
 import { mkdtempSync, rmSync } from "node:fs";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
@@ -651,14 +651,159 @@ describe("runV1Import", () => {
 
     expect(again.counts.users.created).toBe(0);
     expect(again.counts.users.reused).toBe(3);
+    expect(again.counts.users.updated).toBe(0);
     expect(again.counts.series.created).toBe(0);
     expect(again.counts.series.reused).toBe(5);
+    expect(again.counts.series.updated).toBe(0);
+    expect(again.counts.libraryEntries.updated).toBe(0);
+    expect(again.counts.libraryEntries.reused).toBe(4);
+    expect(again.counts.sources.updated).toBe(0);
+    expect(again.counts.sources.reused).toBe(2);
+    expect(again.counts.positions.updated).toBe(0);
+    expect(again.counts.positions.reused).toBe(3);
+    expect(again.counts.settings.updated).toBe(0);
+    expect(again.counts.settings.reused).toBe(1);
     expect(again.counts.notifications.reused).toBe(2);
     expect(again.counts.chapters.created).toBe(0);
+    expect(again.counts.chapters.updated).toBe(0);
+    expect(again.counts.chapters.reused).toBe(4);
     expect(again.counts.pages.created).toBe(0);
+    expect(again.counts.pages.updated).toBe(0);
+    expect(again.counts.pages.reused).toBe(6);
     // The files are already there, so nothing is copied a second time.
+    expect(again.content.copied).toBe(0);
+    expect(again.content.skipped).toBe(3);
     expect(again.content.bytes).toBe(0);
+
+    // Dry-run re-import agrees with the real re-run: zero inflated updates, zero bytes to transfer.
+    const progressEvents: { phase?: string; current?: number; total?: number }[] = [];
+    const dryAgain = await runV1Import(importOptions({ dryRun: true }), {
+      onProgress: (p) => {
+        progressEvents.push(p);
+      },
+    });
+    expect(dryAgain.counts.chapters.updated).toBe(0);
+    expect(dryAgain.counts.pages.updated).toBe(0);
+    expect(dryAgain.counts.libraryEntries.updated).toBe(0);
+    expect(dryAgain.counts.sources.updated).toBe(0);
+    expect(dryAgain.counts.positions.updated).toBe(0);
+    expect(dryAgain.content.copied).toBe(0);
+    expect(dryAgain.content.skipped).toBe(3);
+    expect(dryAgain.content.bytes).toBe(0);
+    expect(progressEvents.at(-1)).toMatchObject({ phase: "complete", current: 1, total: 1 });
   }, 180_000);
+
+  it("preserves newer V2 progress/entries on re-import while applying newer V1 edits", async () => {
+    const alice = await prisma.user.findFirstOrThrow({ where: { email: "alice@example.com" } });
+    const bob = await prisma.user.findFirstOrThrow({ where: { email: "bob@example.com" } });
+    const solo = await prisma.series.findFirstOrThrow({ where: { malId: 121496 } });
+    const ripped = await prisma.series.findFirstOrThrow({
+      where: { title: "Ripped Series" },
+      include: { chapters: { orderBy: { sortIndex: "asc" } } },
+    });
+    const chapter2 = ripped.chapters.find((c) => c.slug === "chapter-2");
+    expect(chapter2).toBeDefined();
+
+    // Advance Alice in V2 (today) — V1 still holds older values from days ago.
+    await prisma.libraryEntry.update({
+      where: { userId_seriesId: { userId: alice.id, seriesId: solo.id } },
+      data: { currentChapter: 99, status: "COMPLETED" },
+    });
+    await prisma.readingPosition.update({
+      where: { userId_seriesId: { userId: alice.id, seriesId: ripped.id } },
+      data: { chapterId: chapter2!.id, pageIndex: 0 },
+    });
+
+    // Meanwhile, advance Bob in V1 with a brand-new updated_at > V2's updatedAt.
+    const future = new Date(Date.now() + 60_000);
+    await withClient(v1Url, async (client) => {
+      await client.query(
+        `UPDATE "user_series" SET "current_chapter" = 5, "status" = 'READING', "updated_at" = $1 WHERE "id" = 'us-2'`,
+        [future],
+      );
+    });
+
+    // Dry run flags the V2 conflicts explicitly without touching anything.
+    const dryConflict = await runV1Import(importOptions({ dryRun: true }));
+    expect(dryConflict.counts.libraryEntries.updated).toBe(1);
+    expect(dryConflict.counts.positions.updated).toBe(0);
+    expect(
+      dryConflict.warnings.filter((w) => w.code === "KEPT_NEWER_V2_VALUE").length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // Real re-import preserves Alice's newer V2 state and applies Bob's newer V1 state.
+    const realConflict = await runV1Import(importOptions());
+    expect(realConflict.counts.libraryEntries.updated).toBe(1);
+    expect(realConflict.counts.positions.updated).toBe(0);
+    expect(
+      realConflict.warnings.filter((w) => w.code === "KEPT_NEWER_V2_VALUE").length,
+    ).toBeGreaterThanOrEqual(2);
+
+    const aliceEntry = await prisma.libraryEntry.findUniqueOrThrow({
+      where: { userId_seriesId: { userId: alice.id, seriesId: solo.id } },
+    });
+    expect(aliceEntry.currentChapter).toBe(99);
+    expect(aliceEntry.status).toBe("COMPLETED");
+
+    const alicePos = await prisma.readingPosition.findUniqueOrThrow({
+      where: { userId_seriesId: { userId: alice.id, seriesId: ripped.id } },
+    });
+    expect(alicePos.chapterId).toBe(chapter2!.id);
+    expect(alicePos.pageIndex).toBe(0);
+
+    const bobEntry = await prisma.libraryEntry.findUniqueOrThrow({
+      where: { userId_seriesId: { userId: bob.id, seriesId: solo.id } },
+    });
+    expect(bobEntry.currentChapter).toBe(5);
+    expect(bobEntry.status).toBe("READING");
+  }, 180_000);
+
+  it("refreshes a same-size re-ripped page when mtime and manifest content change", async () => {
+    const ripped = await prisma.series.findFirstOrThrow({ where: { title: "Ripped Series" } });
+    const srcDir = path.join(v1DataDir, "rips", "mangadex", "ripped-series");
+    const srcPage = path.join(srcDir, "chapter-1", "001.png");
+    const dstPage = path.join(libraryDir(ripped.id), "chapter-1", "001.png");
+    const srcManifest = path.join(srcDir, "manifest.json");
+
+    // Flip bytes inside the file while keeping the EXACT same byte length, and bump mtime.
+    const orig = await readFile(srcPage);
+    const mutated = Buffer.from(orig);
+    mutated[mutated.length - 1] = mutated[mutated.length - 1]! ^ 0xff;
+    expect(mutated.byteLength).toBe(orig.byteLength);
+    await writeFile(srcPage, mutated);
+    const newer = new Date(Date.now() + 10_000);
+    await utimes(srcPage, newer, newer);
+
+    // Update manifest.json with a same-length timestamp edit (so size stays identical).
+    const manifestText = await readFile(srcManifest, "utf8");
+    const updatedManifest = manifestText.replace(
+      /"updatedAt": "[^"]+"/,
+      `"updatedAt": "${newer.toISOString()}"`,
+    );
+    await writeFile(srcManifest, updatedManifest);
+
+    // Dry run sees the exact delta (not 0 and not the whole library).
+    const dryDelta = await runV1Import(importOptions({ dryRun: true }));
+    expect(dryDelta.content.copied).toBe(1);
+    expect(dryDelta.content.skipped).toBe(2);
+    expect(dryDelta.content.bytes).toBe(mutated.byteLength + Buffer.byteLength(updatedManifest));
+
+    // Real run refreshes the same-size page on disk.
+    const refreshed = await runV1Import(importOptions());
+    expect(refreshed.content.copied).toBe(1);
+    expect(refreshed.content.skipped).toBe(2);
+    const afterBytes = await readFile(dstPage);
+    expect(afterBytes.equals(mutated)).toBe(true);
+  }, 180_000);
+
+  it("refuses when the connection string points at Kiri 2's own database", async () => {
+    const v2Url = process.env.TEST_DATABASE_URL!;
+    await expect(
+      runV1Import(importOptions({ databaseUrl: v2Url, dryRun: true })),
+    ).rejects.toMatchObject({
+      code: "V1_IS_V2_DATABASE",
+    });
+  });
 
   it("picks up a series edited in V1 between runs as `updated`", async () => {
     await withClient(v1Url, async (client) => {

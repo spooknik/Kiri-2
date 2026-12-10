@@ -4,6 +4,23 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.5 (2026-12-10)
+
+### Browser Plugins & SDK
+
+- Fixed `@kiri/source-sdk` `loadPlaywright()` to load CJS `playwright` via
+  `createRequire` (unwrapping `mod.chromium ?? mod.default?.chromium`) and
+  surface non-`MODULE_NOT_FOUND` errors (such as `ERR_ACCESS_DENIED`) verbatim
+  instead of swallowing them as `"playwright is not installed"`.
+- Added Node `--permission` sandbox read allowances for Playwright's load-time
+  Linux probes (`/proc/sys/fs/binfmt_misc/WSLInterop`, `/run/WSL`,
+  `/proc/version`, `/etc/os-release`) for browser-capable plugins.
+- Pointed `/app/.playwright-chromium-path` (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`)
+  in the `-browser` container image at Playwright's `chrome-headless-shell`
+  binary instead of full `chrome`, avoiding `chrome_crashpad_handler` SIGTRAPs.
+- Added `"select"` setting type (with required `options`) to the plugin
+  descriptor schema and `filterPluginSettings()`.
+
 ## 2.0.0-alpha.4 (2026-12-10)
 
 ### Kiri 1.x Importer

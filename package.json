@@ -1,6 +1,6 @@
 {
   "name": "kiri-monorepo",
-  "version": "2.0.0-alpha.4",
+  "version": "2.0.0-alpha.5",
   "private": true,
   "description": "Kiri — self-hosted collaborative reading tracker and offline reader",
   "workspaces": [

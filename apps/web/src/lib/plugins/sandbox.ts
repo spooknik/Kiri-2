@@ -92,6 +92,18 @@ export function sandboxArgs(
     if (process.platform !== "win32") {
       reads.push("/dev/shm");
       writes.push("/dev/shm");
+      if (descriptor.capabilities.includes("browser")) {
+        // Playwright's load-time `is-wsl` and Linux distro probes call
+        // `fs.existsSync`/`readFileSync` on these paths; under `--permission`,
+        // a denied `existsSync` throws `ERR_ACCESS_DENIED` before playwright-core
+        // finishes loading.
+        reads.push(
+          "/proc/sys/fs/binfmt_misc/WSLInterop",
+          "/run/WSL",
+          "/proc/version",
+          "/etc/os-release",
+        );
+      }
     }
   }
 

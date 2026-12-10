@@ -52,13 +52,31 @@ export const pluginDescriptorSchema = z.object({
   minKiriVersion: z.string().trim().max(30).optional(),
   settings: z
     .array(
-      z.object({
-        key: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,40}$/),
-        type: z.enum(["string", "number", "boolean"]),
-        label: z.string().trim().min(1).max(80),
-        default: z.union([z.string(), z.number(), z.boolean()]).optional(),
-        description: z.string().trim().max(300).optional(),
-      }),
+      z
+        .object({
+          key: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,40}$/),
+          type: z.enum(["string", "number", "boolean", "select"]),
+          label: z.string().trim().min(1).max(80),
+          default: z.union([z.string(), z.number(), z.boolean()]).optional(),
+          description: z.string().trim().max(300).optional(),
+          options: z
+            .array(
+              z.union([
+                z.string().trim().min(1).max(120),
+                z.object({
+                  value: z.string().trim().min(1).max(120),
+                  label: z.string().trim().min(1).max(120),
+                }),
+              ]),
+            )
+            .min(1)
+            .max(100)
+            .optional(),
+        })
+        .refine((entry) => entry.type !== "select" || (entry.options && entry.options.length > 0), {
+          message: 'settings with type "select" must declare a non-empty options array',
+          path: ["options"],
+        }),
     )
     .max(30)
     .default([]),

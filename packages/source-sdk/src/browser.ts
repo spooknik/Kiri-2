@@ -14,7 +14,6 @@
  */
 import { createRequire } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { PluginError } from "./errors.js";
 
 /* Structural types — the SDK never imports Playwright's own types, so it stays
@@ -103,22 +102,62 @@ export function parseCookieHeader(header: string, url: string): PlaywrightCookie
   return cookies;
 }
 
+function unwrapPlaywright(mod: unknown): PlaywrightModule {
+  const candidate = mod as {
+    chromium?: PlaywrightModule["chromium"];
+    default?: { chromium?: PlaywrightModule["chromium"] };
+  } | null;
+  if (candidate?.chromium && typeof candidate.chromium.launch === "function") {
+    return { chromium: candidate.chromium };
+  }
+  if (candidate?.default?.chromium && typeof candidate.default.chromium.launch === "function") {
+    return { chromium: candidate.default.chromium };
+  }
+  throw new Error("Loaded playwright module did not expose chromium.launch()");
+}
+
+function isModuleNotFound(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  return code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND";
+}
+
 async function loadPlaywright(
   env: Record<string, string | undefined> = process.env,
 ): Promise<PlaywrightModule> {
   // When `@kiri/source-sdk` is symlinked from `/app/sdk/<version>` into
   // `/data/plugins/<id>/node_modules/@kiri/source-sdk`, Node ESM resolves bare
   // specifiers from the symlink realpath (`/app/sdk/<version>`) rather than
-  // the plugin's own `node_modules`. Resolve from `KIRI_PLUGIN_DIR` first so
-  // browser-capable plugins find their own installed `playwright` in Docker.
+  // the plugin's own `node_modules`. Resolve and load from `KIRI_PLUGIN_DIR`
+  // via CJS `createRequire` first so browser-capable plugins find their own
+  // installed `playwright` in Docker without ESM `.default` wrapping.
   const pluginDir = env["KIRI_PLUGIN_DIR"]?.trim();
   if (pluginDir) {
+    const req = createRequire(path.join(path.resolve(pluginDir), "package.json"));
+    let resolved: string | null = null;
     try {
-      const req = createRequire(path.join(path.resolve(pluginDir), "package.json"));
-      const resolved = req.resolve("playwright");
-      return (await import(pathToFileURL(resolved).href)) as unknown as PlaywrightModule;
-    } catch {
-      // Fall through to standard ESM resolution (monorepo/dev or global).
+      resolved = req.resolve("playwright");
+    } catch (cause) {
+      // Only fall through to standard resolution when playwright is absent from
+      // the plugin directory; surface permission or filesystem errors verbatim.
+      if (!isModuleNotFound(cause)) {
+        throw new PluginError(
+          "INTERNAL",
+          `Could not resolve playwright from ${pluginDir}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause },
+        );
+      }
+    }
+    if (resolved) {
+      try {
+        return unwrapPlaywright(req(resolved));
+      } catch (cause) {
+        throw new PluginError(
+          "INTERNAL",
+          `Could not load playwright: ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause },
+        );
+      }
     }
   }
 
@@ -126,11 +165,18 @@ async function loadPlaywright(
   // dependency's types at build time.
   const specifier = "playwright";
   try {
-    return (await import(specifier)) as unknown as PlaywrightModule;
+    return unwrapPlaywright(await import(specifier));
   } catch (cause) {
+    if (isModuleNotFound(cause)) {
+      throw new PluginError(
+        "INTERNAL",
+        'playwright is not installed. Add it to your plugin\'s dependencies (npm i playwright) and declare the "browser" capability in kiri-plugin.json.',
+        { cause },
+      );
+    }
     throw new PluginError(
       "INTERNAL",
-      'playwright is not installed. Add it to your plugin\'s dependencies (npm i playwright) and declare the "browser" capability in kiri-plugin.json.',
+      `Could not load playwright: ${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
     );
   }

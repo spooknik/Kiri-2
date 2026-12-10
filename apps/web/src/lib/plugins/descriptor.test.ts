@@ -11,6 +11,7 @@ import {
   canonicalJson,
   DescriptorError,
   descriptorHashOf,
+  filterPluginSettings,
   hostMatches,
   hostnameOf,
   hostsMatch,
@@ -274,5 +275,71 @@ describe("satisfies (the sdk range check)", () => {
     expect(parseVersion("1.2.3+build.5")).toMatchObject({ major: 1, minor: 2, patch: 3 });
     expect(parseVersion("v1.2.3")).toMatchObject({ major: 1 });
     expect(parseVersion("1.2")).toBeNull();
+  });
+});
+
+describe("select settings", () => {
+  const baseDescriptor = {
+    id: "comix",
+    name: "Comix",
+    version: "1.0.0",
+    sdk: "^2.0.0-alpha.0",
+    entry: "./src/index.mjs",
+    hosts: ["comix.example"],
+  };
+
+  it("accepts select settings with string or value/label options and rejects missing options", () => {
+    const valid = pluginDescriptorSchema.safeParse({
+      ...baseDescriptor,
+      settings: [
+        {
+          key: "quality",
+          type: "select",
+          label: "Quality",
+          options: ["high", "low"],
+          default: "high",
+        },
+        {
+          key: "language",
+          type: "select",
+          label: "Language",
+          options: [
+            { value: "en", label: "English" },
+            { value: "ja", label: "Japanese" },
+          ],
+          default: "en",
+        },
+      ],
+    });
+    expect(valid.success).toBe(true);
+
+    const missingOptions = pluginDescriptorSchema.safeParse({
+      ...baseDescriptor,
+      settings: [{ key: "quality", type: "select", label: "Quality" }],
+    });
+    expect(missingOptions.success).toBe(false);
+  });
+
+  it("filters select setting values against declared options", () => {
+    const parsed = pluginDescriptorSchema.parse({
+      ...baseDescriptor,
+      settings: [
+        { key: "quality", type: "select", label: "Quality", options: ["high", "low"] },
+        {
+          key: "language",
+          type: "select",
+          label: "Language",
+          options: [{ value: "en", label: "English" }],
+        },
+      ],
+    });
+
+    expect(
+      filterPluginSettings(parsed, {
+        quality: "high",
+        language: "fr",
+        extra: "ignored",
+      }),
+    ).toEqual({ quality: "high" });
   });
 });

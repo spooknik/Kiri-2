@@ -79,6 +79,27 @@ describe("sandboxArgs", () => {
     expect(args).toContain(`--allow-fs-read=${path.resolve("/ms-playwright")}`);
   });
 
+  it("allows Playwright's Linux WSL/OS probe paths for browser-capable plugins", () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    try {
+      const browserArgs = sandboxArgs(browser, paths, "on");
+      expect(browserArgs).toContain("--allow-fs-read=/proc/sys/fs/binfmt_misc/WSLInterop");
+      expect(browserArgs).toContain("--allow-fs-read=/run/WSL");
+      expect(browserArgs).toContain("--allow-fs-read=/proc/version");
+      expect(browserArgs).toContain("--allow-fs-read=/etc/os-release");
+
+      const subprocessArgs = sandboxArgs(
+        { capabilities: ["subprocess"], sandbox: "strict" },
+        paths,
+        "on",
+      );
+      expect(subprocessArgs).not.toContain("--allow-fs-read=/proc/sys/fs/binfmt_misc/WSLInterop");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    }
+  });
+
   it("is empty when the sandbox is off", () => {
     expect(sandboxArgs(strict, paths, "off")).toEqual([]);
   });

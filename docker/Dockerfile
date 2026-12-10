@@ -231,12 +231,20 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 # exported by entrypoint.sh at container start — functionally equivalent (the
 # running server process sees the env var either way), just resolved at the
 # only point it's actually knowable.
+# Point PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH at Playwright's `chrome-headless-shell`
+# binary (not full `chromium.executablePath()` / `chrome`, which requires
+# crashpad `--database` and SIGTRAPs headless inside containers).
 RUN set -eu; \
     mkdir -p /opt/playwright-install && cd /opt/playwright-install; \
     npm init -y >/dev/null; \
     npm install --no-audit --no-fund playwright@1.63.0; \
     node_modules/.bin/playwright install --with-deps chromium; \
-    node -e "require('fs').writeFileSync('/app/.playwright-chromium-path', require('playwright-core').chromium.executablePath())"; \
+    HEADLESS_BIN="$(find /ms-playwright -type f -name 'chrome-headless-shell' | head -n 1)"; \
+    if [ -z "${HEADLESS_BIN}" ]; then \
+      echo "ERROR: chrome-headless-shell not found under /ms-playwright" >&2; \
+      exit 1; \
+    fi; \
+    printf '%s' "${HEADLESS_BIN}" > /app/.playwright-chromium-path; \
     cd /app && rm -rf /opt/playwright-install /var/lib/apt/lists/*; \
     chown -R kiri:kiri /ms-playwright /app/.playwright-chromium-path
 

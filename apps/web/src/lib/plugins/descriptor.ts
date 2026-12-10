@@ -251,12 +251,22 @@ export function filterPluginSettings(
   settings: Record<string, string | number | boolean> | undefined,
 ): Record<string, string | number | boolean> {
   if (!settings) return {};
-  const allowed = new Map(descriptor.settings.map((entry) => [entry.key, entry.type]));
+  const allowed = new Map(descriptor.settings.map((entry) => [entry.key, entry]));
   const filtered: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(settings)) {
-    const expectedType = allowed.get(key);
-    if (!expectedType) continue;
-    if (typeof value === expectedType) {
+    const decl = allowed.get(key);
+    if (!decl) continue;
+    if (decl.type === "select") {
+      if (typeof value !== "string") continue;
+      const validValues = (decl.options ?? []).map((opt) =>
+        typeof opt === "string" ? opt : opt.value,
+      );
+      if (validValues.includes(value)) {
+        filtered[key] = value;
+      }
+      continue;
+    }
+    if (typeof value === decl.type) {
       filtered[key] = value;
     }
   }

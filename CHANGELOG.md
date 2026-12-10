@@ -4,6 +4,26 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.4 (2026-12-10)
+
+### Kiri 1.x Importer
+
+- Prevented re-imports from overwriting newer Kiri 2 changes (reading
+  positions, library entries, sources, settings, credentials, and profiles):
+  mapped rows now update only when Kiri 1.x is strictly newer, while newer Kiri
+  2 values are preserved and listed under `KEPT_NEWER_V2_VALUE` in both dry-run
+  and real reports.
+- Fixed inflated dry-run and re-run `updated` counts across chapters, pages,
+  library entries, sources, reading positions, settings, and credentials, and
+  reported actual delta bytes to transfer plus `skipped` rip folder counts.
+- Upgraded file copy skip checks to compare `manifest.json` by content and page
+  files by size + `mtime` (preserving source `mtime` on copy) so same-size
+  re-ripped pages are refreshed.
+- Fixed stale finished-job progress (`report — 0/4`), added automatic detection
+  when the 1.x URL accidentally points at Kiri 2's own database
+  (`V1_IS_V2_DATABASE`), and added a separate Host/User/Password mode in the
+  admin import form that automatically percent-encodes passwords.
+
 ## 2.0.0-alpha.3 (2026-12-10)
 
 ### UI & Reader

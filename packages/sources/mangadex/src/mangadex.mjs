@@ -52,7 +52,9 @@ function decodeHtmlEntities(value) {
       const numeric = isHex
         ? Number.parseInt(entity.slice(2), 16)
         : Number.parseInt(entity.slice(1), 10);
-      return Number.isNaN(numeric) ? full : String.fromCodePoint(numeric);
+      return Number.isNaN(numeric) || numeric < 0 || numeric > 0x10ffff
+        ? full
+        : String.fromCodePoint(numeric);
     }
     return namedMap[entity.toLowerCase()] ?? full;
   });

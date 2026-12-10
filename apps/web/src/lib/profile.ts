@@ -8,7 +8,8 @@
  */
 import type { Prisma } from "@/generated/prisma/client";
 import { notFound } from "@/lib/api";
-import type { UserRole } from "@/lib/auth/types";
+import type { SessionUser, UserRole } from "@/lib/auth/types";
+import { browseSeriesWhere } from "@/lib/authz";
 import {
   OPTIMIZER_FORMATS,
   type ProfileView,
@@ -54,23 +55,36 @@ function normalizeOptimizerFormat(value: string): (typeof OPTIMIZER_FORMATS)[num
 }
 
 /** Every status is present with a zero so the UI never has to fill gaps. */
-async function loadStats(userId: string): Promise<ProfileView["stats"]> {
+async function loadStats(row: ProfileRow): Promise<ProfileView["stats"]> {
+  const viewer: SessionUser = {
+    id: row.id,
+    email: row.email,
+    displayName: row.displayName,
+    role: normalizeRole(row.role),
+    showAdult: row.showAdult,
+    showSpoilers: row.showSpoilers,
+    mustSetPassword: row.mustSetPassword,
+  };
+  const visibleEntryWhere: Prisma.LibraryEntryWhereInput = {
+    userId: row.id,
+    series: browseSeriesWhere(viewer),
+  };
   const [tracked, grouped, created] = await Promise.all([
-    prisma.libraryEntry.count({ where: { userId } }),
+    prisma.libraryEntry.count({ where: visibleEntryWhere }),
     prisma.libraryEntry.groupBy({
       by: ["status"],
-      where: { userId },
+      where: visibleEntryWhere,
       _count: { _all: true },
     }),
-    prisma.series.count({ where: { createdById: userId } }),
+    prisma.series.count({ where: { createdById: row.id } }),
   ]);
 
   const byStatus = Object.fromEntries(READING_STATUSES.map((status) => [status, 0])) as Record<
     ReadingStatus,
     number
   >;
-  for (const row of grouped) {
-    byStatus[row.status] = row._count._all;
+  for (const entry of grouped) {
+    byStatus[entry.status] = entry._count._all;
   }
 
   return { tracked, byStatus, created };
@@ -88,7 +102,7 @@ async function toView(row: ProfileRow): Promise<ProfileView> {
     optimizerQuality: row.optimizerQuality,
     mustSetPassword: row.mustSetPassword,
     createdAt: row.createdAt.toISOString(),
-    stats: await loadStats(row.id),
+    stats: await loadStats(row),
   };
 }
 

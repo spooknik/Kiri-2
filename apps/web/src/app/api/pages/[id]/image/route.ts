@@ -68,6 +68,7 @@ export const GET = withAuth({ params: paramsSchema }, async ({ req, user, params
     // restored database): a 404 lets the reader show its placeholder.
     throw notFound("Page image");
   }
+  if (!info.isFile()) throw notFound("Page image");
 
   // A content hash is a strong validator; size+mtime is the weak fallback.
   const etag = page.sha256

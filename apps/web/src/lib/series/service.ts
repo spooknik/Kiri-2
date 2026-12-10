@@ -200,6 +200,10 @@ export async function updateSeries(
   const nextBookClub = patch.isBookClub ?? current.isBookClub;
   assertVisibilityAllowsBookClub(nextVisibility, nextBookClub);
 
+  if (patch.visibility === "PRIVATE" && current.createdById !== user.id) {
+    throw forbidden("Only the series creator can make a series private");
+  }
+
   const data: Prisma.SeriesUpdateInput = {};
 
   if (patch.title !== undefined) {
@@ -272,6 +276,19 @@ export async function updateSeries(
 export async function deleteSeries(user: SessionUser, id: string): Promise<void> {
   const current = await loadSeriesForAccess(id);
   assertCanEditSeries(user, current);
+  // Abort any in-flight jobs for this series so a running sync/import/optimize
+  // does not recreate files in `DATA_ROOT/library/<id>` after removal.
+  const activeJobs = await prisma.job.findMany({
+    where: { seriesId: id, status: { in: ["QUEUED", "RUNNING"] } },
+    select: { id: true },
+  });
+  if (activeJobs.length > 0) {
+    const { abortRunningJob } = await import("@/lib/jobs/runner");
+    for (const job of activeJobs) {
+      abortRunningJob(job.id, "cancel");
+    }
+  }
+  await prisma.series.delete({ where: { id } });
   await tryDeleteCover(id);
   try {
     await removeLibraryDir(id);
@@ -279,7 +296,6 @@ export async function deleteSeries(user: SessionUser, id: string): Promise<void>
     const reason = error instanceof Error ? error.message : String(error);
     console.warn(`[series] could not remove the library directory for ${id}: ${reason}`);
   }
-  await prisma.series.delete({ where: { id } });
 }
 
 /* -------------------------------------------------------------------------- */

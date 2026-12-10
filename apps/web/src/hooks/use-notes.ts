@@ -220,9 +220,7 @@ export function useUpsertNote(
         eachMatchingList(queryClient, seriesId, saved, (page) => ({
           ...page,
           items: page.items.map((item) =>
-            item.id === saved.parentId
-              ? { ...item, replyCount: Math.max(item.replyCount, 1) }
-              : item,
+            item.id === saved.parentId ? { ...item, replyCount: item.replyCount + 1 } : item,
           ),
         }));
       }
@@ -259,12 +257,17 @@ export function useEditNote(
   return useMutation<NoteView, ApiClientError, EditNoteVariables>({
     mutationFn: ({ noteId, ...patch }) => api.patch<NoteView>(`/api/notes/${noteId}`, patch),
     onSuccess: (saved) => {
-      eachMatchingList(queryClient, seriesId, saved, (page) => withNote(page, saved, 0));
+      if (saved.parentId === null) {
+        eachMatchingList(queryClient, seriesId, saved, (page) => withNote(page, saved, 0));
+      }
       void queryClient.invalidateQueries({ queryKey: notesQueryKeys.thread(saved.id, false) });
       void queryClient.invalidateQueries({ queryKey: notesQueryKeys.thread(saved.id, true) });
       if (saved.parentId !== null) {
         void queryClient.invalidateQueries({
           queryKey: notesQueryKeys.thread(saved.parentId, false),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: notesQueryKeys.thread(saved.parentId, true),
         });
       }
     },
@@ -301,6 +304,9 @@ export function useDeleteNote(
       if (note.parentId !== null) {
         void queryClient.invalidateQueries({
           queryKey: notesQueryKeys.thread(note.parentId, false),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: notesQueryKeys.thread(note.parentId, true),
         });
       }
       void queryClient.invalidateQueries({ queryKey: notesQueryKeys.summary(seriesId) });

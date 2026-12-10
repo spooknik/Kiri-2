@@ -11,6 +11,7 @@
  */
 import { cache } from "react";
 import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { auth } from "./server";
 import type { SessionUser, UserRole } from "./types";
 
@@ -109,11 +110,11 @@ export async function refreshSessionCache(): Promise<void> {
   await auth.api.getSession({ headers: await headers(), query: { disableCookieCache: true } });
 }
 
-/** Like getCurrentUser but throws an UnauthorizedError when signed out. */
+/** Like getCurrentUser for Server Component pages, redirecting to /login when signed out or expired. */
 export async function requireUser(): Promise<SessionUser> {
   const user = await getCurrentUser();
   if (!user) {
-    throw new UnauthorizedError();
+    redirect("/login");
   }
   return user;
 }

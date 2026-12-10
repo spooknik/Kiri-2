@@ -156,18 +156,21 @@ describe("listJobs", () => {
       seriesId: secret,
       requestedById: owner.id,
     });
-    const theirOwn = await enqueueJob({ kind: "V1_IMPORT", requestedById: other.id });
+    const theirOwn = await enqueueJob({ kind: "PLUGIN_INSTALL", requestedById: other.id });
+    const v1Import = await enqueueJob({ kind: "V1_IMPORT", requestedById: other.id });
 
     const mine = await listJobs(owner, query());
     const theirs = await listJobs(other, query());
 
     // The owner sees both of their series' jobs, not the other user's
-    // series-less V1_IMPORT.
+    // series-less jobs.
     expect(mine.items.map((job) => job.id).sort()).toEqual([onShared.id, onSecret.id].sort());
-    // A bystander sees their own job and the one on the shared series, but the
-    // private series' job does not exist as far as they are concerned.
+    // A bystander sees their own job and the one on the shared series, but not
+    // the private series' job or admin-only V1_IMPORT jobs (even if they
+    // requested one before being demoted).
     expect(theirs.items.map((job) => job.id).sort()).toEqual([theirOwn.id, onShared.id].sort());
     expect(theirs.items.map((job) => job.id)).not.toContain(onSecret.id);
+    expect(theirs.items.map((job) => job.id)).not.toContain(v1Import.id);
   });
 
   it("hides jobs on an adult series from a user who opted out", async () => {

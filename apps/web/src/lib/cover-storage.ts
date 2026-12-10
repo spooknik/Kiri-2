@@ -120,8 +120,13 @@ export async function storeCoverFromBuffer(seriesId: string, buffer: Buffer): Pr
   const target = resolveInside(dir, COVER_FILE);
   // Same directory as the target so the rename is atomic on one filesystem.
   const temp = resolveInside(dir, `.${COVER_FILE}.${randomUUID()}.tmp`);
-  await writeFile(temp, webp);
-  await rename(temp, target);
+  try {
+    await writeFile(temp, webp);
+    await rename(temp, target);
+  } catch (error) {
+    await removeDirSafe(temp).catch(() => undefined);
+    throw error;
+  }
 
   return { file: COVER_FILE };
 }

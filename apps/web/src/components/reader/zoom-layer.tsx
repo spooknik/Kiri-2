@@ -173,6 +173,13 @@ export function ZoomLayer({ children, maxScale = 2, onTap, className }: ZoomLaye
     }
   }
 
+  function cancelPointer(event: PointerEvent<HTMLDivElement>) {
+    pointers.current.delete(event.pointerId);
+    if (pointers.current.size < 2) pinch.current = null;
+    if (pointers.current.size === 0) panStart.current = null;
+    tapStart.current = null;
+  }
+
   function endPointer(event: PointerEvent<HTMLDivElement>) {
     pointers.current.delete(event.pointerId);
     if (pointers.current.size < 2) pinch.current = null;
@@ -219,7 +226,7 @@ export function ZoomLayer({ children, maxScale = 2, onTap, className }: ZoomLaye
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={endPointer}
-      onPointerCancel={endPointer}
+      onPointerCancel={cancelPointer}
       className={className}
       style={{ touchAction: zoomed ? "none" : "manipulation", overflow: "hidden" }}
     >

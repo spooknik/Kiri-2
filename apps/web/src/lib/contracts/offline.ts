@@ -36,7 +36,7 @@ export const syncOpSchema = z.discriminatedUnion("type", [
     id: z.uuid(),
     seriesId: z.uuid(),
     chapterId: z.uuid().nullable(),
-    pageIndex: z.number().int().min(0),
+    pageIndex: z.number().int().min(0).max(100_000),
     at: z.string(),
   }),
   z.object({

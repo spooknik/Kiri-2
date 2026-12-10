@@ -83,8 +83,33 @@ async function fetchHosts() {
   }
 }
 
-/** Reads+POSTs cookies for one host. Throttled unless `force` or cf_clearance changed. */
+const inFlightCaptures = new Map();
+
+/** Reads+POSTs cookies for one host, serialized per host to avoid burst duplicates. */
 async function capture(host, { force = false } = {}) {
+  if (!host || typeof host !== "string") {
+    return { ok: false, reason: "no-host" };
+  }
+  const key = host.trim().toLowerCase();
+  if (!key) {
+    return { ok: false, reason: "no-host" };
+  }
+  const existing = inFlightCaptures.get(key);
+  if (existing) {
+    if (!force) return existing;
+    await existing.catch(() => {});
+  }
+  const run = captureImpl(key, { force }).finally(() => {
+    if (inFlightCaptures.get(key) === run) {
+      inFlightCaptures.delete(key);
+    }
+  });
+  inFlightCaptures.set(key, run);
+  return run;
+}
+
+/** Reads+POSTs cookies for one host. Throttled unless `force` or cf_clearance changed. */
+async function captureImpl(host, { force = false } = {}) {
   if (!host) {
     return { ok: false, reason: "no-host" };
   }

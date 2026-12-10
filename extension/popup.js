@@ -84,23 +84,38 @@ async function render() {
     action.textContent = isGranted ? "Capture now" : "Grant";
     action.addEventListener("click", async () => {
       action.disabled = true;
-      if (isGranted) {
-        const result = await chrome.runtime.sendMessage({
-          type: "kiri-capture",
-          host: entry.host,
-          force: true,
-        });
-        if (!result?.ok && result?.reason !== "throttled") {
-          statusEl.textContent = `Capture for ${entry.host} failed: ${result?.reason || "unknown"}.`;
-          statusEl.className = "status err";
+      let captureError = null;
+      try {
+        if (isGranted) {
+          const result = await chrome.runtime.sendMessage({
+            type: "kiri-capture",
+            host: entry.host,
+            force: true,
+          });
+          if (!result?.ok && result?.reason !== "throttled") {
+            captureError = `Capture for ${entry.host} failed: ${result?.reason || "unknown"}.`;
+          }
+        } else {
+          const grantedNow = await grantHost(entry.host);
+          if (grantedNow) {
+            const result = await chrome.runtime.sendMessage({
+              type: "kiri-capture",
+              host: entry.host,
+              force: true,
+            });
+            if (!result?.ok && result?.reason !== "throttled") {
+              captureError = `Capture for ${entry.host} failed: ${result?.reason || "unknown"}.`;
+            }
+          }
         }
-      } else {
-        const grantedNow = await grantHost(entry.host);
-        if (grantedNow) {
-          await chrome.runtime.sendMessage({ type: "kiri-capture", host: entry.host, force: true });
-        }
+      } catch (error) {
+        captureError = `Capture for ${entry.host} failed: ${error?.message || "unknown"}.`;
       }
       await render();
+      if (captureError) {
+        statusEl.textContent = captureError;
+        statusEl.className = "status err";
+      }
     });
 
     row.append(top, meta, action);
@@ -114,12 +129,29 @@ async function initCurrentTab() {
   captureCurrentBtn.disabled = !hostname;
   captureCurrentBtn.addEventListener("click", async () => {
     captureCurrentBtn.disabled = true;
-    const grantedNow = await grantHost(hostname);
-    if (grantedNow) {
-      await chrome.runtime.sendMessage({ type: "kiri-capture", host: hostname, force: true });
+    let captureError = null;
+    try {
+      const grantedNow = await grantHost(hostname);
+      if (grantedNow) {
+        const result = await chrome.runtime.sendMessage({
+          type: "kiri-capture",
+          host: hostname,
+          force: true,
+        });
+        if (!result?.ok && result?.reason !== "throttled") {
+          captureError = `Capture for ${hostname} failed: ${result?.reason || "unknown"}.`;
+        }
+      }
+    } catch (error) {
+      captureError = `Capture for ${hostname} failed: ${error?.message || "unknown"}.`;
+    } finally {
+      captureCurrentBtn.disabled = false;
     }
-    captureCurrentBtn.disabled = false;
     await render();
+    if (captureError) {
+      statusEl.textContent = captureError;
+      statusEl.className = "status err";
+    }
   });
 }
 

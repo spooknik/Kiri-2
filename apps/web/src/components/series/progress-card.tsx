@@ -56,8 +56,15 @@ export function ProgressCard({ seriesId, entry, totalChapters }: ProgressCardPro
     setNotesSaved(false);
     if (notesTimer.current) clearTimeout(notesTimer.current);
     notesTimer.current = setTimeout(() => {
-      lastSyncedNotes.current = value;
-      updateEntry.mutate({ notes: value.trim() || null }, { onSettled: () => setNotesSaved(true) });
+      updateEntry.mutate(
+        { notes: value.trim() || null },
+        {
+          onSuccess: () => {
+            lastSyncedNotes.current = value;
+            setNotesSaved(true);
+          },
+        },
+      );
     }, NOTES_SAVE_DELAY_MS);
   }
 

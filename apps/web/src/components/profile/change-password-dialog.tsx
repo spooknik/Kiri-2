@@ -90,16 +90,21 @@ export function ChangePasswordDialog({
       return;
     }
 
-    const result = await authClient.changePassword({
-      currentPassword,
-      newPassword,
-      revokeOtherSessions: true,
-    });
-    setPending(false);
-
-    if (result.error) {
-      setError(result.error.message ?? "Couldn't change your password.");
+    try {
+      const result = await authClient.changePassword({
+        currentPassword,
+        newPassword,
+        revokeOtherSessions: true,
+      });
+      if (result.error) {
+        setError(result.error.message ?? "Couldn't change your password.");
+        return;
+      }
+    } catch {
+      setError("Couldn't reach the server to change your password.");
       return;
+    } finally {
+      setPending(false);
     }
 
     toast({ title: "Password changed", tone: "success" });

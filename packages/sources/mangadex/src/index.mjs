@@ -51,7 +51,7 @@ export default definePlugin({
   // send a descriptive User-Agent identifying the client.
   http: {
     requestsPerSecond: 4,
-    headers: { "User-Agent": "Kiri/2.0 (+https://github.com/spooknik/Kiri2)" },
+    userAgent: "Kiri/2.0 (+https://github.com/spooknik/Kiri2)",
   },
 
   settings: [

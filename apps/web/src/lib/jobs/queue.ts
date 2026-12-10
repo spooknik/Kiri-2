@@ -135,7 +135,13 @@ export async function enqueueJob(input: EnqueueJobInput): Promise<Job> {
  */
 function visibleJobsWhere(user: SessionUser): Prisma.JobWhereInput {
   return {
-    OR: [{ requestedById: user.id }, { series: { is: visibleSeriesWhere(user) } }],
+    AND: [
+      { OR: [{ requestedById: user.id }, { series: { is: visibleSeriesWhere(user) } }] },
+      // V1_IMPORT results contain sensitive migration details (including one-time
+      // invite links) and must stay restricted to current admins even if the
+      // original requester was later demoted.
+      ...(isAdmin(user) ? [] : [{ kind: { not: "V1_IMPORT" as const } }]),
+    ],
   };
 }
 

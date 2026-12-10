@@ -366,6 +366,8 @@ export interface DownloadOptions {
 }
 
 const controllers = new Map<string, AbortController>();
+const activeRuns = new Map<string, Promise<OfflineSeriesRow>>();
+const deletedSeries = new Set<string>();
 
 /** True while a download for this series is running (and can be paused). */
 export function isDownloading(seriesId: string): boolean {
@@ -431,6 +433,7 @@ async function runDownload(
   manifest: OfflineManifest,
   options: DownloadOptions,
 ): Promise<OfflineSeriesRow> {
+  deletedSeries.delete(seriesId);
   const existing = controllers.get(seriesId);
   if (existing) existing.abort();
 
@@ -438,163 +441,179 @@ async function runDownload(
   controllers.set(seriesId, controller);
   const { signal } = controller;
 
-  await putManifestSnapshot(seriesId, manifest);
+  const runPromise = (async (): Promise<OfflineSeriesRow> => {
+    await putManifestSnapshot(seriesId, manifest);
 
-  const chapterRows: OfflineChapterRow[] = manifest.chapters.map((chapter) => ({
-    id: chapter.id,
-    title: chapter.title,
-    number: chapter.number,
-    pageCount: chapter.pageCount,
-    bytes: chapter.bytes,
-    state: "pending" as ChapterDownloadState,
-  }));
+    const chapterRows: OfflineChapterRow[] = manifest.chapters.map((chapter) => ({
+      id: chapter.id,
+      title: chapter.title,
+      number: chapter.number,
+      pageCount: chapter.pageCount,
+      bytes: chapter.bytes,
+      state: "pending" as ChapterDownloadState,
+    }));
 
-  const row: OfflineSeriesRow = {
-    seriesId,
-    title: manifest.series.title,
-    coverUrl: manifest.series.coverUrl,
-    chapters: chapterRows,
-    totalBytes: manifest.totalBytes,
-    downloadedBytes: 0,
-    state: "downloading",
-    updatedAt: Date.now(),
-    error: null,
-  };
-  await putSeriesRow(row);
-
-  const images = manifest.chapters.flatMap((chapter) =>
-    chapter.pages.map((page) => ({ chapterId: chapter.id, url: page.url, bytes: page.bytes })),
-  );
-
-  let downloadedImages = 0;
-  let downloadedBytes = 0;
-  let failedImages = 0;
-  const failedByChapter = new Map<string, number>();
-
-  const emit = (state: DownloadState) => {
-    const progress: DownloadProgress = {
+    const row: OfflineSeriesRow = {
       seriesId,
-      state,
-      totalImages: images.length,
-      downloadedImages,
-      failedImages,
+      title: manifest.series.title,
+      coverUrl: manifest.series.coverUrl,
+      chapters: chapterRows,
       totalBytes: manifest.totalBytes,
-      downloadedBytes,
+      downloadedBytes: 0,
+      state: "downloading",
+      updatedAt: Date.now(),
+      error: null,
     };
-    setProgress(progress);
-    options.onProgress?.(progress);
-  };
-  emit("downloading");
+    await putSeriesRow(row);
 
-  try {
-    const [imageCache, contentCache, apiCache] = await Promise.all([
-      caches.open(READER_IMAGES_CACHE),
-      caches.open(READER_CONTENT_CACHE),
-      caches.open(API_CACHE),
-    ]);
-
-    // 1. The chapter list the reader opens with, and the cover the hub shows.
-    await cacheThrough(apiCache, chapterListPath(seriesId), signal);
-    if (manifest.series.coverUrl) {
-      await cacheThrough(imageCache, manifest.series.coverUrl, signal);
-    }
-
-    // 2. One chapter-detail response per chapter: the real one when it can be
-    //    fetched, a manifest-derived stand-in otherwise.
-    for (const [index, chapter] of manifest.chapters.entries()) {
-      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-      const url = chapterDetailPath(chapter.id);
-      const cached = await cacheThrough(contentCache, url, signal);
-      if (!cached) {
-        const detail = synthesizeChapterDetail(manifest, index);
-        if (detail) {
-          await contentCache.put(
-            absoluteUrl(url),
-            new Response(JSON.stringify(detail), {
-              status: 200,
-              headers: { "Content-Type": "application/json; charset=utf-8" },
-            }),
-          );
-        }
-      }
-    }
-
-    // 3. Page images, six at a time.
-    let next = 0;
-    let sinceCheckpoint = 0;
-
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-        const current = next;
-        next += 1;
-        const image = images[current];
-        if (!image) return;
-
-        const already = await imageCache.match(image.url, { ignoreVary: true });
-        if (already) {
-          downloadedImages += 1;
-          downloadedBytes += image.bytes;
-        } else {
-          const response = await fetchWithRetry(image.url, signal);
-          if (response) {
-            const bytes = await response
-              .clone()
-              .arrayBuffer()
-              .then((buffer) => buffer.byteLength)
-              .catch(() => image.bytes);
-            await imageCache.put(absoluteUrl(image.url), response);
-            downloadedImages += 1;
-            downloadedBytes += bytes;
-          } else {
-            failedImages += 1;
-            failedByChapter.set(image.chapterId, (failedByChapter.get(image.chapterId) ?? 0) + 1);
-          }
-        }
-
-        emit("downloading");
-        sinceCheckpoint += 1;
-        if (sinceCheckpoint >= CATALOG_PERSIST_EVERY) {
-          sinceCheckpoint = 0;
-          await putSeriesRowQuiet({ ...row, downloadedBytes, state: "downloading" });
-        }
-      }
-    };
-
-    await Promise.all(
-      Array.from({ length: Math.min(IMAGE_CONCURRENCY, Math.max(images.length, 1)) }, worker),
+    const images = manifest.chapters.flatMap((chapter) =>
+      chapter.pages.map((page) => ({ chapterId: chapter.id, url: page.url, bytes: page.bytes })),
     );
 
-    const finalChapters = chapterRows.map((chapter) => ({
-      ...chapter,
-      state: (failedByChapter.get(chapter.id) ? "partial" : "ready") as ChapterDownloadState,
-    }));
-    const finalRow: OfflineSeriesRow = {
-      ...row,
-      chapters: finalChapters,
-      downloadedBytes,
-      state: failedImages > 0 ? "partial" : "ready",
-      error: failedImages > 0 ? `${failedImages} image(s) could not be downloaded` : null,
-      updatedAt: Date.now(),
+    let downloadedImages = 0;
+    let downloadedBytes = 0;
+    let failedImages = 0;
+    const failedByChapter = new Map<string, number>();
+
+    const emit = (state: DownloadState) => {
+      const progress: DownloadProgress = {
+        seriesId,
+        state,
+        totalImages: images.length,
+        downloadedImages,
+        failedImages,
+        totalBytes: manifest.totalBytes,
+        downloadedBytes,
+      };
+      setProgress(progress);
+      options.onProgress?.(progress);
     };
-    await putSeriesRow(finalRow);
-    emit(finalRow.state);
-    return finalRow;
-  } catch (error) {
-    const aborted = error instanceof DOMException && error.name === "AbortError";
-    const pausedRow: OfflineSeriesRow = {
-      ...row,
-      downloadedBytes,
-      state: aborted ? "paused" : "error",
-      error: aborted ? null : error instanceof Error ? error.message : "Download failed",
-      updatedAt: Date.now(),
-    };
-    await putSeriesRow(pausedRow);
-    emit(pausedRow.state);
-    if (!aborted) throw error;
-    return pausedRow;
+    emit("downloading");
+
+    try {
+      const [imageCache, contentCache, apiCache] = await Promise.all([
+        caches.open(READER_IMAGES_CACHE),
+        caches.open(READER_CONTENT_CACHE),
+        caches.open(API_CACHE),
+      ]);
+
+      // 1. The chapter list the reader opens with, and the cover the hub shows.
+      await cacheThrough(apiCache, chapterListPath(seriesId), signal);
+      if (manifest.series.coverUrl) {
+        await cacheThrough(imageCache, manifest.series.coverUrl, signal);
+      }
+
+      // 2. One chapter-detail response per chapter: the real one when it can be
+      //    fetched, a manifest-derived stand-in otherwise.
+      for (const [index, chapter] of manifest.chapters.entries()) {
+        if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        const url = chapterDetailPath(chapter.id);
+        const cached = await cacheThrough(contentCache, url, signal);
+        if (!cached) {
+          const detail = synthesizeChapterDetail(manifest, index);
+          if (detail) {
+            await contentCache.put(
+              absoluteUrl(url),
+              new Response(JSON.stringify(detail), {
+                status: 200,
+                headers: { "Content-Type": "application/json; charset=utf-8" },
+              }),
+            );
+          }
+        }
+      }
+
+      // 3. Page images, six at a time.
+      let next = 0;
+      let sinceCheckpoint = 0;
+
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+          const current = next;
+          next += 1;
+          const image = images[current];
+          if (!image) return;
+
+          const already = await imageCache.match(image.url, { ignoreVary: true });
+          if (already) {
+            downloadedImages += 1;
+            downloadedBytes += image.bytes;
+          } else {
+            const response = await fetchWithRetry(image.url, signal);
+            if (response) {
+              const bytes = await response
+                .clone()
+                .arrayBuffer()
+                .then((buffer) => buffer.byteLength)
+                .catch(() => image.bytes);
+              await imageCache.put(absoluteUrl(image.url), response);
+              downloadedImages += 1;
+              downloadedBytes += bytes;
+            } else {
+              failedImages += 1;
+              failedByChapter.set(image.chapterId, (failedByChapter.get(image.chapterId) ?? 0) + 1);
+            }
+          }
+
+          if (deletedSeries.has(seriesId)) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          emit("downloading");
+          sinceCheckpoint += 1;
+          if (sinceCheckpoint >= CATALOG_PERSIST_EVERY) {
+            sinceCheckpoint = 0;
+            await putSeriesRowQuiet({ ...row, downloadedBytes, state: "downloading" });
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(IMAGE_CONCURRENCY, Math.max(images.length, 1)) }, worker),
+      );
+
+      const finalChapters = chapterRows.map((chapter) => ({
+        ...chapter,
+        state: (failedByChapter.get(chapter.id) ? "partial" : "ready") as ChapterDownloadState,
+      }));
+      const finalRow: OfflineSeriesRow = {
+        ...row,
+        chapters: finalChapters,
+        downloadedBytes,
+        state: failedImages > 0 ? "partial" : "ready",
+        error: failedImages > 0 ? `${failedImages} image(s) could not be downloaded` : null,
+        updatedAt: Date.now(),
+      };
+      if (!deletedSeries.has(seriesId)) {
+        await putSeriesRow(finalRow);
+        emit(finalRow.state);
+      }
+      return finalRow;
+    } catch (error) {
+      const aborted = error instanceof DOMException && error.name === "AbortError";
+      const pausedRow: OfflineSeriesRow = {
+        ...row,
+        downloadedBytes,
+        state: aborted ? "paused" : "error",
+        error: aborted ? null : error instanceof Error ? error.message : "Download failed",
+        updatedAt: Date.now(),
+      };
+      if (!deletedSeries.has(seriesId)) {
+        await putSeriesRow(pausedRow);
+        emit(pausedRow.state);
+      }
+      if (!aborted) throw error;
+      return pausedRow;
+    } finally {
+      if (controllers.get(seriesId) === controller) controllers.delete(seriesId);
+    }
+  })();
+
+  activeRuns.set(seriesId, runPromise);
+  try {
+    return await runPromise;
   } finally {
-    if (controllers.get(seriesId) === controller) controllers.delete(seriesId);
+    if (activeRuns.get(seriesId) === runPromise) activeRuns.delete(seriesId);
   }
 }
 
@@ -623,35 +642,45 @@ async function cacheThrough(cache: Cache, path: string, signal: AbortSignal): Pr
  * still drop the chapter-detail and chapter-list entries recorded in the row.
  */
 export async function deleteSeriesOffline(seriesId: string): Promise<void> {
-  pauseDownload(seriesId);
-  const [snapshot, row] = await Promise.all([
-    getManifestSnapshot(seriesId),
-    getSeriesRow(seriesId),
-  ]);
-
-  const imageUrls = new Set<string>();
-  const contentUrls = new Set<string>();
-
-  if (snapshot) {
-    for (const chapter of snapshot.chapters) {
-      contentUrls.add(chapterDetailPath(chapter.id));
-      for (const page of chapter.pages) imageUrls.add(page.url);
+  deletedSeries.add(seriesId);
+  try {
+    pauseDownload(seriesId);
+    const active = activeRuns.get(seriesId);
+    if (active) {
+      await active.catch(() => {});
     }
-    if (snapshot.series.coverUrl) imageUrls.add(snapshot.series.coverUrl);
-  }
-  if (row) {
-    for (const chapter of row.chapters) contentUrls.add(chapterDetailPath(chapter.id));
-    if (row.coverUrl) imageUrls.add(row.coverUrl);
-  }
 
-  await Promise.all([
-    deleteFromCache(READER_IMAGES_CACHE, [...imageUrls]),
-    deleteFromCache(READER_CONTENT_CACHE, [...contentUrls]),
-    deleteFromCache(API_CACHE, [chapterListPath(seriesId), offlineManifestPath(seriesId)]),
-  ]);
+    const [snapshot, row] = await Promise.all([
+      getManifestSnapshot(seriesId),
+      getSeriesRow(seriesId),
+    ]);
 
-  clearProgress(seriesId);
-  await deleteSeriesRow(seriesId);
+    const imageUrls = new Set<string>();
+    const contentUrls = new Set<string>();
+
+    if (snapshot) {
+      for (const chapter of snapshot.chapters) {
+        contentUrls.add(chapterDetailPath(chapter.id));
+        for (const page of chapter.pages) imageUrls.add(page.url);
+      }
+      if (snapshot.series.coverUrl) imageUrls.add(snapshot.series.coverUrl);
+    }
+    if (row) {
+      for (const chapter of row.chapters) contentUrls.add(chapterDetailPath(chapter.id));
+      if (row.coverUrl) imageUrls.add(row.coverUrl);
+    }
+
+    await Promise.all([
+      deleteFromCache(READER_IMAGES_CACHE, [...imageUrls]),
+      deleteFromCache(READER_CONTENT_CACHE, [...contentUrls]),
+      deleteFromCache(API_CACHE, [chapterListPath(seriesId), offlineManifestPath(seriesId)]),
+    ]);
+
+    clearProgress(seriesId);
+    await deleteSeriesRow(seriesId);
+  } finally {
+    deletedSeries.delete(seriesId);
+  }
 }
 
 async function deleteFromCache(cacheName: string, urls: string[]): Promise<void> {

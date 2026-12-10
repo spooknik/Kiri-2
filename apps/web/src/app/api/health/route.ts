@@ -15,7 +15,10 @@ export async function GET() {
     await prisma.$queryRaw`SELECT 1`;
   } catch (err) {
     database = "error";
-    error = err instanceof Error ? err.message : String(err);
+    console.error("[health] database probe failed", err);
+    if (process.env.NODE_ENV !== "production") {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   const body = {

@@ -287,11 +287,12 @@ export class HttpClient {
     const timeoutMs = options.timeoutMs ?? this.timeoutMs;
     let lastError: PluginError | undefined;
 
+    const cancelSignal = combineSignals([this.#signal, options.signal]);
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      this.#throwIfCancelled();
-      await this.#takeToken();
-      await sleep(this.delayMs + randomInt(this.jitterMs), this.#signal);
-      this.#throwIfCancelled();
+      this.#throwIfCancelled(cancelSignal);
+      await this.#takeToken(cancelSignal);
+      await sleep(this.delayMs + randomInt(this.jitterMs), cancelSignal);
+      this.#throwIfCancelled(cancelSignal);
 
       const timeoutSignal =
         Number.isFinite(timeoutMs) && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
@@ -333,8 +334,7 @@ export class HttpClient {
           ? await this.#fetchWithScopedRedirects(url, init)
           : await this.#fetch(url, init);
       } catch (cause) {
-        this.#throwIfCancelled();
-        if (options.signal?.aborted) throw new PluginError("CANCELLED", "Cancelled");
+        this.#throwIfCancelled(cancelSignal);
         const timedOut = timeoutSignal?.aborted === true;
         lastError = timedOut
           ? new PluginError("NETWORK", `Request timed out after ${timeoutMs} ms: ${url}`, {
@@ -343,7 +343,7 @@ export class HttpClient {
             })
           : PluginError.from(cause, "NETWORK");
         if (attempt === maxAttempts) throw lastError;
-        await this.#backoff(attempt, url, lastError.message);
+        await this.#backoff(attempt, url, lastError.message, cancelSignal);
         continue;
       }
 
@@ -403,28 +403,33 @@ export class HttpClient {
         status,
         reason: lastError.message,
       });
-      await sleep(delay + randomInt(this.jitterMs), this.#signal);
+      await sleep(delay + randomInt(this.jitterMs), cancelSignal);
     }
 
     throw lastError ?? new PluginError("NETWORK", `Request failed: ${url}`);
   }
 
-  #throwIfCancelled(): void {
-    if (this.#signal?.aborted) throw new PluginError("CANCELLED", "Cancelled");
+  #throwIfCancelled(signal: AbortSignal | undefined = this.#signal): void {
+    if (signal?.aborted) throw new PluginError("CANCELLED", "Cancelled");
   }
 
-  async #backoff(attempt: number, url: string, reason: string): Promise<void> {
+  async #backoff(
+    attempt: number,
+    url: string,
+    reason: string,
+    signal: AbortSignal | undefined = this.#signal,
+  ): Promise<void> {
     const delay = Math.min(this.maxBackoffMs, this.backoffMs * 2 ** (attempt - 1));
     this.#onRetry?.({ url, attempt, maxAttempts: this.retries + 1, delayMs: delay, reason });
-    await sleep(delay + randomInt(this.jitterMs), this.#signal);
+    await sleep(delay + randomInt(this.jitterMs), signal);
   }
 
   /** Token bucket, serialised so parallel callers cannot drain it at once. */
-  #takeToken(): Promise<void> {
+  #takeToken(signal: AbortSignal | undefined = this.#signal): Promise<void> {
     if (!(this.requestsPerSecond > 0) || !Number.isFinite(this.requestsPerSecond)) {
       return Promise.resolve();
     }
-    const next = this.#bucketQueue.then(() => this.#reserveToken());
+    const next = this.#bucketQueue.then(() => this.#reserveToken(signal));
     this.#bucketQueue = next.then(
       () => undefined,
       () => undefined,
@@ -432,11 +437,11 @@ export class HttpClient {
     return next;
   }
 
-  async #reserveToken(): Promise<void> {
+  async #reserveToken(signal: AbortSignal | undefined = this.#signal): Promise<void> {
     this.#refill();
     if (this.#tokens < 1) {
       const waitMs = Math.ceil(((1 - this.#tokens) / this.requestsPerSecond) * 1000);
-      await sleep(waitMs, this.#signal);
+      await sleep(waitMs, signal);
       this.#refill();
     }
     this.#tokens = Math.max(0, this.#tokens - 1);

@@ -53,7 +53,12 @@ export async function bulkUpdateSeries(
     if (!row) {
       skipped.push({ id, reason: SKIP_REASONS.notFound });
     } else if (!canViewSeries(user, row)) {
-      skipped.push({ id, reason: SKIP_REASONS.noAccess });
+      // Mask PRIVATE series as notFound to avoid leaking UUID existence.
+      const reason =
+        row.visibility === "PRIVATE" && row.createdById !== user.id
+          ? SKIP_REASONS.notFound
+          : SKIP_REASONS.noAccess;
+      skipped.push({ id, reason });
     } else {
       visible.push(row);
     }
@@ -115,6 +120,19 @@ export async function bulkUpdateSeries(
           deletable.push(row.id);
         }
       }
+      if (deletable.length > 0) {
+        const activeJobs = await prisma.job.findMany({
+          where: { seriesId: { in: deletable }, status: { in: ["QUEUED", "RUNNING"] } },
+          select: { id: true },
+        });
+        if (activeJobs.length > 0) {
+          const { abortRunningJob } = await import("@/lib/jobs/runner");
+          for (const job of activeJobs) {
+            abortRunningJob(job.id, "cancel");
+          }
+        }
+      }
+      const result = await prisma.series.deleteMany({ where: { id: { in: deletable } } });
       for (const id of deletable) {
         await tryDeleteCover(id);
         try {
@@ -127,7 +145,6 @@ export async function bulkUpdateSeries(
           console.warn(`[series] could not remove the library directory for ${id}: ${reason}`);
         }
       }
-      const result = await prisma.series.deleteMany({ where: { id: { in: deletable } } });
       return { affected: result.count, skipped };
     }
   }

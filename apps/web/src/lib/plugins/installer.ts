@@ -51,7 +51,7 @@ import {
 import { bundledSdkVersion, linkSdk, resolveSdkDir } from "@/lib/plugins/sdk-link";
 import { extractZipSafely, ZipError } from "@/lib/plugins/zip";
 import { prisma } from "@/lib/prisma";
-import { takeCompletedUpload } from "@/lib/uploads/sessions";
+import { deleteUploadSession, takeCompletedUpload } from "@/lib/uploads/sessions";
 
 const execFileAsync = promisify(execFile);
 
@@ -672,6 +672,10 @@ export async function installPlugin(
 
   const installed = await readDescriptor(target);
   const { row } = await upsertPluginRow(installed, { installSource, status: "ENABLED" });
+
+  if (input.type === "upload" && requestedById) {
+    await deleteUploadSession(requestedById, input.uploadId).catch(() => undefined);
+  }
 
   /* 6. Re-point sources, audit, notify ----------------------------------- */
   const reattached = await reattachSources(row.id);

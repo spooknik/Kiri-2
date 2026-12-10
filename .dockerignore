@@ -46,3 +46,6 @@ docs
 # logs
 npm-debug.log*
 *.log
+
+# local scratch / dev artifacts
+.frugal-fable

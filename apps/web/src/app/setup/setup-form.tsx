@@ -16,19 +16,24 @@ export function SetupForm() {
     event.preventDefault();
     setError(null);
     setPending(true);
-    const result = await authClient.signUp.email({
-      name: displayName.trim(),
-      displayName: displayName.trim(),
-      email: email.trim(),
-      password,
-    });
-    setPending(false);
-    if (result.error) {
-      setError(result.error.message ?? "Could not create the first account.");
-      return;
+    try {
+      const result = await authClient.signUp.email({
+        name: displayName.trim(),
+        displayName: displayName.trim(),
+        email: email.trim(),
+        password,
+      });
+      if (result.error) {
+        setError(result.error.message ?? "Could not create the first account.");
+        return;
+      }
+      router.replace("/");
+      router.refresh();
+    } catch {
+      setError("Could not reach the server. Check your connection and try again.");
+    } finally {
+      setPending(false);
     }
-    router.replace("/");
-    router.refresh();
   }
 
   return (

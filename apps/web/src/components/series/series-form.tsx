@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "@/components/ui";
@@ -58,6 +58,10 @@ export function SeriesForm({
   const [errors, setErrors] = useState<SeriesFormFieldErrors>({});
   const resolveUrl = useResolveUrl();
   const [sourceUrlResolved, setSourceUrlResolved] = useState<ResolveUrlResponse | null>(null);
+  const valuesRef = useRef(values);
+  useEffect(() => {
+    valuesRef.current = values;
+  }, [values]);
 
   function set<K extends keyof SeriesFormValues>(key: K, value: SeriesFormValues[K]) {
     onValuesChange({ ...values, [key]: value });
@@ -80,12 +84,13 @@ export function SeriesForm({
       {
         onSuccess: (data) => {
           setSourceUrlResolved(data);
-          if (data.handled && !values.title.trim()) {
+          const latest = valuesRef.current;
+          if (data.handled && !latest.title.trim()) {
             onValuesChange({
-              ...values,
-              title: data.title ?? values.title,
-              mediaType: data.mediaType ?? values.mediaType,
-              coverUrl: data.coverUrl ?? values.coverUrl,
+              ...latest,
+              title: data.title ?? latest.title,
+              mediaType: data.mediaType ?? latest.mediaType,
+              coverUrl: data.coverUrl ?? latest.coverUrl,
             });
           }
         },

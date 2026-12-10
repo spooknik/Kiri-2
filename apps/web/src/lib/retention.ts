@@ -23,12 +23,14 @@ export interface RetentionResult {
   invitesExpired: number;
   sessionsDeleted: number;
   verificationsDeleted: number;
+  /** Terminal jobs whose `outputLog` was cleared past `jobLogRetentionDays`. */
+  jobLogsCleared: number;
   /** Chunked-upload sessions past their 24 h expiry. */
   uploadsPurged: number;
   /** `DATA_ROOT/tmp/jobs/*` directories a crashed worker left behind. */
   jobTmpDirsRemoved: number;
   durationMs: number;
-  /** Set when a step threw; earlier counts are still reported. */
+  /** Set when any step threw; earlier and later steps still run and report counts. */
   error: string | null;
 }
 
@@ -39,38 +41,79 @@ export async function runRetention(): Promise<RetentionResult> {
     invitesExpired: 0,
     sessionsDeleted: 0,
     verificationsDeleted: 0,
+    jobLogsCleared: 0,
     uploadsPurged: 0,
     jobTmpDirsRemoved: 0,
     durationMs: 0,
     error: null,
   };
 
-  try {
-    const settings = await getAppSettings();
-    result.notificationsPurged = await purgeOldNotifications(settings.notificationRetentionDays);
+  const errors: string[] = [];
+  const runStep = async (label: string, fn: () => Promise<void>): Promise<void> => {
+    try {
+      await fn();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      errors.push(`${label}: ${msg}`);
+      console.error(`[retention] ${label} failed`, error);
+    }
+  };
 
-    const now = new Date();
+  const now = new Date();
+  let settings: Awaited<ReturnType<typeof getAppSettings>> | null = null;
+  await runStep("settings", async () => {
+    settings = await getAppSettings();
+  });
+
+  if (settings) {
+    const s = settings as Awaited<ReturnType<typeof getAppSettings>>;
+    await runStep("notifications", async () => {
+      result.notificationsPurged = await purgeOldNotifications(s.notificationRetentionDays);
+    });
+    await runStep("job-logs", async () => {
+      const cutoff = new Date(now.getTime() - s.jobLogRetentionDays * 24 * 60 * 60 * 1000);
+      const cleared = await prisma.job.updateMany({
+        where: {
+          status: { in: ["SUCCEEDED", "FAILED", "CANCELLED"] },
+          finishedAt: { lt: cutoff },
+          outputLog: { not: null },
+        },
+        data: { outputLog: null },
+      });
+      result.jobLogsCleared = cleared.count;
+    });
+  }
+
+  await runStep("invites", async () => {
     const expired = await prisma.invite.updateMany({
       where: { status: InviteStatus.PENDING, expiresAt: { lte: now } },
       data: { status: InviteStatus.EXPIRED },
     });
     result.invitesExpired = expired.count;
+  });
 
+  await runStep("sessions", async () => {
     const sessions = await prisma.session.deleteMany({ where: { expiresAt: { lt: now } } });
     result.sessionsDeleted = sessions.count;
+  });
 
+  await runStep("verifications", async () => {
     const verifications = await prisma.verification.deleteMany({
       where: { expiresAt: { lt: now } },
     });
     result.verificationsDeleted = verifications.count;
+  });
 
-    // Disk, not rows: abandoned chunked uploads and the scratch directories of
-    // jobs whose worker was killed before it could clean up after itself.
+  // Disk, not rows: run independently so a database blip never skips disk cleanup.
+  await runStep("uploads", async () => {
     result.uploadsPurged = await purgeExpiredUploads();
+  });
+  await runStep("job-tmp", async () => {
     result.jobTmpDirsRemoved = await purgeOldJobTmpDirs();
-  } catch (error) {
-    result.error = error instanceof Error ? error.message : String(error);
-    console.error("[retention] sweep failed", error);
+  });
+
+  if (errors.length > 0) {
+    result.error = errors.join("; ");
   }
 
   result.durationMs = Date.now() - startedAt;

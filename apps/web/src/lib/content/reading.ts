@@ -53,23 +53,27 @@ async function markRead(userId: string, chapter: ReadableChapter): Promise<void>
       update: {},
     });
 
-    const entry = await tx.libraryEntry.findUnique({
-      where: { userId_seriesId: { userId, seriesId: chapter.seriesId } },
-      select: { id: true, status: true, currentChapter: true },
-    });
-
-    if (!entry) {
-      // Reading a chapter of a series you do not track starts tracking it.
-      await tx.libraryEntry.create({
-        data: {
+    // Create the entry atomically if missing (`skipDuplicates` prevents a P2002
+    // race when two concurrent requests mark the first chapter of an untracked
+    // series as read).
+    const created = await tx.libraryEntry.createMany({
+      data: [
+        {
           userId,
           seriesId: chapter.seriesId,
           status: "READING",
           currentChapter: chapter.number ?? 0,
         },
-      });
-      return;
-    }
+      ],
+      skipDuplicates: true,
+    });
+    if (created.count > 0) return;
+
+    const entry = await tx.libraryEntry.findUnique({
+      where: { userId_seriesId: { userId, seriesId: chapter.seriesId } },
+      select: { id: true, status: true, currentChapter: true },
+    });
+    if (!entry) return;
 
     const data: Prisma.LibraryEntryUpdateInput = {};
     if (chapter.number !== null && chapter.number > entry.currentChapter) {

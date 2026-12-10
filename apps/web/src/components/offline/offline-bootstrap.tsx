@@ -46,6 +46,9 @@ export function OfflineBootstrap() {
     const flush = () => {
       void flushSyncQueue();
     };
+    const onOnline = () => {
+      void flushSyncQueue({ force: true });
+    };
     const onVisible = () => {
       if (document.visibilityState === "visible") flush();
     };
@@ -71,12 +74,12 @@ export function OfflineBootstrap() {
       void warmShellCache();
     })();
 
-    window.addEventListener("online", flush);
+    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       active = false;
-      window.removeEventListener("online", flush);
+      window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
       unregister();
     };

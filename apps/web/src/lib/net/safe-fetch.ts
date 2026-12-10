@@ -132,10 +132,22 @@ function embeddedIpv4(bytes: Uint8Array): Uint8Array | null {
   const leadingZeros = bytes.slice(0, 10).every((byte) => byte === 0);
   const tail = bytes.slice(12, 16);
   if (leadingZeros && bytes[10] === 0xff && bytes[11] === 0xff) return tail; // ::ffff:a.b.c.d
+  // ::ffff:0:a.b.c.d (RFC 2765 IPv4-translated)
+  if (
+    bytes.slice(0, 8).every((byte) => byte === 0) &&
+    bytes[8] === 0xff &&
+    bytes[9] === 0xff &&
+    bytes[10] === 0 &&
+    bytes[11] === 0
+  ) {
+    return tail;
+  }
   if (leadingZeros && bytes[10] === 0 && bytes[11] === 0) {
-    // ::a.b.c.d (deprecated IPv4-compatible). :: and ::1 are handled as v6.
-    const empty = tail[0] === 0 && tail[1] === 0 && tail[2] === 0;
-    return empty ? null : tail;
+    // ::a.b.c.d (deprecated IPv4-compatible). Only :: and ::1 stay pure v6;
+    // ::0.0.0.2..::0.0.0.255 carry an embedded 0.0.0.0/8 v4 address.
+    const isZeroOrLoopback =
+      tail[0] === 0 && tail[1] === 0 && tail[2] === 0 && (tail[3] === 0 || tail[3] === 1);
+    return isZeroOrLoopback ? null : tail;
   }
   // 64:ff9b::/96 (NAT64) and 2002::/16 (6to4) both carry a v4 address.
   if (
@@ -158,7 +170,23 @@ function isBlockedIpv6(bytes: Uint8Array): boolean {
   if (allButLastZero && ((bytes[15] ?? 0) === 0 || (bytes[15] ?? 0) === 1)) return true; // :: and ::1
   if ((first & 0xfe) === 0xfc) return true; // fc00::/7 unique local
   if (first === 0xfe && (second & 0xc0) === 0x80) return true; // fe80::/10 link-local
+  if (first === 0xfe && (second & 0xc0) === 0xc0) return true; // fec0::/10 deprecated site-local
   if (first === 0xff) return true; // ff00::/8 multicast
+  // 100::/64 discard-only (RFC 6666)
+  if (first === 0x01 && second === 0x00 && bytes.slice(2, 8).every((byte) => byte === 0)) {
+    return true;
+  }
+  // 64:ff9b:1::/48 local-use NAT64 (RFC 8215)
+  if (
+    first === 0x00 &&
+    second === 0x64 &&
+    bytes[2] === 0xff &&
+    bytes[3] === 0x9b &&
+    bytes[4] === 0x00 &&
+    bytes[5] === 0x01
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -255,6 +283,7 @@ function withByteCap(response: Response, maxBytes: number | undefined): Response
   if (maxBytes === undefined) return response;
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
+    void response.body?.cancel().catch(() => undefined);
     throw new SafeFetchError("TOO_LARGE", `The response is larger than ${maxBytes} bytes`);
   }
   const body = response.body;
@@ -297,11 +326,12 @@ export async function safeFetch(url: string | URL, init: SafeFetchInit = {}): Pr
   } = init;
 
   let target = await assertPublicHttpUrl(url);
+  let currentInit: RequestInit = { ...rest };
   const deadline = AbortSignal.timeout(timeoutMs);
   const composed = signal ? AbortSignal.any([signal, deadline]) : deadline;
 
   for (let hop = 0; ; hop += 1) {
-    const response = await fetch(target, { ...rest, redirect: "manual", signal: composed });
+    const response = await fetch(target, { ...currentInit, redirect: "manual", signal: composed });
     if (!REDIRECT_STATUSES.has(response.status)) return withByteCap(response, maxBytes);
 
     const location = response.headers.get("location");
@@ -321,6 +351,14 @@ export async function safeFetch(url: string | URL, init: SafeFetchInit = {}): Pr
     } catch {
       throw new SafeFetchError("INVALID_URL", "That URL redirected to an invalid address");
     }
+    const previousOrigin = target.origin;
     target = await assertPublicHttpUrl(next);
+    if (target.origin !== previousOrigin && currentInit.headers) {
+      const stripped = new Headers(currentInit.headers);
+      stripped.delete("authorization");
+      stripped.delete("cookie");
+      stripped.delete("proxy-authorization");
+      currentInit = { ...currentInit, headers: stripped };
+    }
   }
 }

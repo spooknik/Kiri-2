@@ -15,9 +15,13 @@ export const GET = withAuth({}, ({ user }) => getProfile(user.id));
 
 export const PATCH = withAuth({ body: updateProfileSchema }, async ({ user, body }) => {
   const profile = await updateProfile(user.id, body);
-  // showAdult and displayName ride in the session cookie cache; refresh it so
-  // the very next library request already filters with the new value.
-  if (body.showAdult !== undefined || body.displayName !== undefined) {
+  // showAdult, showSpoilers and displayName ride in the session cookie cache;
+  // refresh it so the very next library/notes request uses the new values.
+  if (
+    body.showAdult !== undefined ||
+    body.showSpoilers !== undefined ||
+    body.displayName !== undefined
+  ) {
     await refreshSessionCache();
   }
   return profile;

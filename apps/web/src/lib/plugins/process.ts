@@ -493,6 +493,20 @@ async function runOnce(
   const idleTimeout = options.timeouts?.idle ?? IDLE_TIMEOUT_MS;
   const totalTimeout = options.timeouts?.total;
 
+  if (options.signal?.aborted) {
+    return {
+      exitCode: EXIT_CODES.CANCELLED,
+      signal: null,
+      hello: null,
+      events: [],
+      result: undefined,
+      errorEvent: null,
+      stderrTail: "",
+      unparsedLines: 0,
+      killedBy: "cancel",
+    };
+  }
+
   const argv = [...sandboxFlags, options.plugin.entryPath, options.verb, ...(options.args ?? [])];
   const env = buildEnv(options.env ?? {}, options.tmpDir);
 

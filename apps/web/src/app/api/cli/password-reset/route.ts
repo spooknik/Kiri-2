@@ -18,6 +18,17 @@ import { rateLimitedResponse } from "@/lib/rate-limit";
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 4096;
+const REPLAY_TTL_MS = 10 * 60 * 1000;
+const usedSignatures = new Map<string, number>();
+
+function recordSignatureIfFresh(signature: string, now: number): boolean {
+  for (const [key, seenAt] of usedSignatures) {
+    if (now - seenAt > REPLAY_TTL_MS) usedSignatures.delete(key);
+  }
+  if (usedSignatures.has(signature)) return false;
+  usedSignatures.set(signature, now);
+  return true;
+}
 
 const bodySchema = z.object({ email: z.email() });
 
@@ -35,6 +46,9 @@ export const POST = withPublic({}, async ({ req }) => {
   const raw = await readTextWithin(req, MAX_BODY_BYTES);
   if (!verifyCliRequest(getEnv().APP_SECRET, signature, raw)) {
     throw unauthorized("Invalid or expired CLI signature");
+  }
+  if (!recordSignatureIfFresh(signature, Date.now())) {
+    throw unauthorized("CLI signature has already been used");
   }
 
   let json: unknown;

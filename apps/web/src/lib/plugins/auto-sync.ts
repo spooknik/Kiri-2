@@ -68,13 +68,14 @@ export function isDue(
  */
 export async function runAutoSyncSweep(now: Date = new Date()): Promise<number> {
   const settings = await readGlobalPluginSettings();
-  if (!settings.autoSyncEnabled) return 0;
 
   const candidates = await prisma.source.findMany({
     where: {
       pluginId: { not: null },
       status: { not: "NEEDS_PLUGIN" },
-      autoSyncMode: { not: "DISABLED" },
+      // When global auto-sync is off, INHERIT sources are paused, but sources
+      // with an explicit CUSTOM schedule still run on their own interval.
+      autoSyncMode: settings.autoSyncEnabled ? { not: "DISABLED" } : "CUSTOM",
       plugin: { is: { status: "ENABLED" } },
       // A source with a job in flight is busy; the next sweep will find it.
       series: {

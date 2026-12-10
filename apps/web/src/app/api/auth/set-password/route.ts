@@ -23,6 +23,7 @@ import { forbidden, withAuth } from "@/lib/api";
 import { AUDIT_TARGETS, recordAudit } from "@/lib/audit";
 import { limitAuthAttempt } from "@/lib/auth/rate-limits";
 import { auth } from "@/lib/auth/server";
+import { refreshSessionCache } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
 import { rateLimitedResponse } from "@/lib/rate-limit";
 
@@ -70,6 +71,12 @@ export const POST = withAuth({ body: bodySchema }, async ({ req, user, body }) =
     where: { id: user.id },
     data: { mustSetPassword: false },
   });
+
+  try {
+    await refreshSessionCache();
+  } catch {
+    // No Next request header context when invoked directly in unit/integration tests.
+  }
 
   await recordAudit({
     actorId: user.id,

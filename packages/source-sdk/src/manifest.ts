@@ -57,7 +57,7 @@ export interface ManifestChapter {
   lastError?: string;
   /** The chapter was in a previous run but the source no longer lists it. */
   missingFromSource?: boolean;
-  source: "plugin";
+  source: "plugin" | "manual" | "pdf";
 }
 
 export interface ManifestSeries {
@@ -213,6 +213,9 @@ function coerceChapter(value: unknown): ManifestChapter | null {
         .map((image, position) => coerceImage(image, position))
         .filter((image): image is ManifestImage => image !== null)
     : [];
+  const rawSource = coerceText(raw["source"]);
+  const source =
+    rawSource === "manual" || rawSource === "pdf" || rawSource === "plugin" ? rawSource : "plugin";
   const chapter: ManifestChapter = {
     slug,
     url: coerceText(raw["url"]) ?? "",
@@ -223,7 +226,7 @@ function coerceChapter(value: unknown): ManifestChapter | null {
         : "pending",
     imageCount: coerceNumber(raw["imageCount"]) ?? images.length,
     images,
-    source: "plugin",
+    source,
   };
   const externalId = coerceText(raw["externalId"]);
   if (externalId !== undefined) chapter.externalId = externalId;
@@ -412,7 +415,13 @@ export function mergeDiscoveredChapters(
 
   manifest.chapters.forEach((chapter, position) => {
     if (claimed.has(chapter.slug)) return;
-    merged.push({ ...chapter, missingFromSource: true });
+    // Local chapters (manual upload or PDF) never came from the plugin source,
+    // so keep them as-is without flagging them missingFromSource.
+    const next =
+      chapter.source === "manual" || chapter.source === "pdf"
+        ? { ...chapter }
+        : { ...chapter, missingFromSource: true };
+    merged.push(next);
     keys.push(sortKey(chapter, discovered.length + position));
     if (chapter.chapterOrder !== undefined || chapter.number !== undefined) hasOrdering = true;
   });

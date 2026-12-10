@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, type MouseEvent } from "react";
+import { useEffect, useRef, type MouseEvent } from "react";
 import { useToast } from "@/components/ui";
 import { useProfile, useUpdateProfile } from "@/hooks/use-profile";
 import { cn } from "@/lib/cn";
@@ -74,6 +74,8 @@ export function MascotLink({ subtitle }: MascotLinkProps) {
       pressTimer.current = null;
     }
   }
+
+  useEffect(() => () => endPress(), []);
 
   function handleClick(event: MouseEvent<HTMLAnchorElement>) {
     // The press that toggled must not also navigate home.

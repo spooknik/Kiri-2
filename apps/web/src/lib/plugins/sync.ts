@@ -291,6 +291,15 @@ async function handleFailure(
   failure: PluginFailure,
 ): Promise<never> {
   const message = failure.hint ? `${failure.message} — ${failure.hint}` : failure.message;
+  // User cancellation is not a broken source: restore PENDING (or READY if
+  // synced before) and do not emit a SYNC_FAILED notification.
+  if (failure.code === "CANCELLED") {
+    await prisma.source.updateMany({
+      where: { id: sourceId, status: "RUNNING" },
+      data: { status: "PENDING" },
+    });
+    throw new JobFailure("CANCELLED", message, { retryable: false });
+  }
   await failSource(sourceId, failure.code, message);
 
   if (failure.code === "NEEDS_CREDENTIAL") {

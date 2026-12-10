@@ -97,6 +97,18 @@ const nextConfig: NextConfig = {
       "../../node_modules/pdfjs-dist/cmaps/**/*",
     ],
   },
+  outputFileTracingExcludes: {
+    "/**/*": [
+      "./src/**/*",
+      "./e2e/**/*",
+      "./test/**/*",
+      "./scripts/**/*",
+      "apps/web/src/**/*",
+      "apps/web/e2e/**/*",
+      "apps/web/test/**/*",
+      "apps/web/scripts/**/*",
+    ],
+  },
   images: {
     // Content images are served by our own routes and cached by the service
     // worker; Next's optimizer would only add a second cache layer.

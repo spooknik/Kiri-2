@@ -97,7 +97,8 @@ describe("PATCH /api/series/bulk", () => {
     expect(status).toBe(200);
     expect(result.affected).toBe(1);
     expect(reasonFor(result, untracked)).toBe(SKIP_REASONS.notTracking);
-    expect(reasonFor(result, hidden)).toBe(SKIP_REASONS.noAccess);
+    // Private series are masked as notFound so bulk actions don't leak UUID existence.
+    expect(reasonFor(result, hidden)).toBe(SKIP_REASONS.notFound);
     expect(reasonFor(result, MISSING_ID)).toBe(SKIP_REASONS.notFound);
 
     const entry = await prisma.libraryEntry.findUniqueOrThrow({

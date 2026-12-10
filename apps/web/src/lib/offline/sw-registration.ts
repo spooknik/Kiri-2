@@ -41,6 +41,7 @@ export function registerServiceWorker(options: RegisterOptions): () => void {
   if (!enabled || !isSupported()) return () => {};
 
   let disposed = false;
+  let hadController = Boolean(navigator.serviceWorker.controller);
   const cleanups: (() => void)[] = [];
 
   const announce = (worker: ServiceWorker | null) => {
@@ -50,8 +51,14 @@ export function registerServiceWorker(options: RegisterOptions): () => void {
   };
 
   const onControllerChange = () => {
-    // A new worker claimed this page (skipWaiting + clientsClaim). The running
-    // document is now mixing old chunks with a new precache: offer a reload.
+    // First-time install claiming an uncontrolled page (clientsClaim): there is
+    // no previous worker whose precache could conflict with this document.
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    // A new worker replaced an existing controller (skipWaiting + clientsClaim).
+    // The running document is now mixing old chunks with a new precache: offer a reload.
     announce(null);
   };
   navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);

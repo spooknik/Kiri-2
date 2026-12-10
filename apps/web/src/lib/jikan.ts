@@ -239,9 +239,8 @@ export async function searchMal(
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
   } catch (cause) {
-    throw new ApiError(502, "UPSTREAM_UNAVAILABLE", "MyAnimeList search is unavailable right now", {
-      cause: cause instanceof Error ? cause.message : String(cause),
-    });
+    console.error("[jikan] search request failed", cause);
+    throw new ApiError(502, "UPSTREAM_UNAVAILABLE", "MyAnimeList search is unavailable right now");
   }
 
   if (response.status === 429) {

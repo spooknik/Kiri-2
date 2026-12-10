@@ -355,6 +355,9 @@ async function copyTree(from: string, to: string): Promise<number> {
   await mkdir(to, { recursive: true });
   const entries = await readdir(from, { withFileTypes: true });
   let bytes = 0;
+  // Defer copying `manifest.json` until after all subdirectories and page files
+  // have landed so `alreadyMaterialized` cannot false-positive on a crashed run.
+  let deferredManifest: { source: string; target: string } | null = null;
   for (const entry of entries) {
     const source = path.join(from, entry.name);
     const target = path.join(to, entry.name);
@@ -363,11 +366,25 @@ async function copyTree(from: string, to: string): Promise<number> {
       continue;
     }
     if (!entry.isFile()) continue;
+    if (entry.name === MANIFEST_FILE) {
+      deferredManifest = { source, target };
+      continue;
+    }
     const sourceSize = await fileSizeOf(source);
     if (sourceSize === null) continue;
     if ((await fileSizeOf(target)) === sourceSize) continue;
     await pipeline(createReadStream(source), createWriteStream(target));
     bytes += sourceSize;
+  }
+  if (deferredManifest) {
+    const sourceSize = await fileSizeOf(deferredManifest.source);
+    if (sourceSize !== null && (await fileSizeOf(deferredManifest.target)) !== sourceSize) {
+      await pipeline(
+        createReadStream(deferredManifest.source),
+        createWriteStream(deferredManifest.target),
+      );
+      bytes += sourceSize;
+    }
   }
   return bytes;
 }

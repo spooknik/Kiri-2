@@ -76,7 +76,9 @@ function decodeEntities(value) {
       const numeric = isHex
         ? Number.parseInt(entity.slice(2), 16)
         : Number.parseInt(entity.slice(1), 10);
-      return Number.isNaN(numeric) ? full : String.fromCodePoint(numeric);
+      return Number.isNaN(numeric) || numeric < 0 || numeric > 0x10ffff
+        ? full
+        : String.fromCodePoint(numeric);
     }
     return NAMED_ENTITIES[entity.toLowerCase()] ?? full;
   });
@@ -96,7 +98,10 @@ function escapeRegex(value) {
 
 /** Read one attribute out of a raw tag string (double, single or bare value). */
 function attr(tag, name) {
-  const regex = new RegExp(`${escapeRegex(name)}\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s>]+))`, "i");
+  const regex = new RegExp(
+    `(?:^|\\s)${escapeRegex(name)}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"']+))`,
+    "i",
+  );
   const match = tag.match(regex);
   if (!match) return undefined;
   return decodeEntities(match[1] ?? match[2] ?? match[3] ?? "");
@@ -441,6 +446,12 @@ export default definePlugin({
         });
         fromFullList = extractChaptersFromHtml(fullListHtml, series.normalizedUrl);
       } catch (error) {
+        // Re-throw cancellation, rate-limit, auth, block, or network errors so
+        // a transient failure never truncates the chapter list and marks older
+        // chapters `missingFromSource`.
+        if (error && typeof error === "object" && "code" in error && error.code !== "NOT_FOUND") {
+          throw error;
+        }
         ctx.log.warn(`Could not fetch the full chapter list: ${error.message ?? error}`);
       }
     }

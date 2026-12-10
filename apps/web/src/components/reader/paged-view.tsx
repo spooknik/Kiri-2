@@ -168,10 +168,10 @@ export function PagedView({
         </div>
       ))}
 
-      {/* Keyed by the spread: turning the page remounts the layer, which is how
-          the zoom transform resets without an effect writing state back. */}
+      {/* Keyed by the spread and its first page id: turning the page or switching
+          chapters remounts the layer, resetting zoom without an effect. */}
       <ZoomLayer
-        key={`${spreadIndex}:${current.firstPageIndex}`}
+        key={`${current.items[0]?.id ?? ""}:${spreadIndex}:${current.firstPageIndex}`}
         onTap={handleTap}
         className="absolute inset-0 h-full w-full"
       >

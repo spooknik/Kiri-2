@@ -23,6 +23,7 @@ import { NextResponse } from "next/server";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { resolveCloudflareProvisioning } from "@/lib/auth/registration";
 import { safeNext } from "@/lib/auth/safe-next";
+import { isUserBanned } from "@/lib/auth/session";
 import { issueSession } from "@/lib/auth/session-cookie";
 import { consumeInvite, normalizeEmail } from "@/lib/invites";
 import { getEnv } from "@/lib/env";
@@ -59,7 +60,12 @@ function readAssertion(request: Request): string | null {
     if (index === -1) continue;
     if (part.slice(0, index).trim() !== JWT_COOKIE) continue;
     const value = part.slice(index + 1).trim();
-    return value ? decodeURIComponent(value) : null;
+    if (!value) return null;
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -146,22 +152,60 @@ export async function GET(request: Request): Promise<NextResponse> {
         { status: 403 },
       );
     }
-    const displayName = email.split("@")[0] || email;
-    user = await prisma.user.create({
-      data: {
-        email,
-        name: displayName,
-        displayName,
-        emailVerified: true,
-        role: provisioning.role,
-      },
-    });
     if (provisioning.inviteId) {
-      await consumeInvite(provisioning.inviteId, user.id);
+      const consumed = await consumeInvite(provisioning.inviteId);
+      if (!consumed) {
+        return NextResponse.json(
+          {
+            error: {
+              code: "INVITE_INVALID",
+              message: "This invite is no longer valid. Ask an admin for a fresh invite.",
+            },
+          },
+          { status: 403 },
+        );
+      }
+    }
+    const displayName = email.split("@")[0] || email;
+    try {
+      user = await prisma.$transaction(async (tx) => {
+        // Serialize first-user creation so concurrent first logins cannot both
+        // claim the admin role.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(74619231)`;
+        const existingUser = await tx.user.findUnique({ where: { email } });
+        if (existingUser) return existingUser;
+        const userCount = await tx.user.count();
+        const role = userCount === 0 ? "admin" : provisioning.role;
+        const created = await tx.user.create({
+          data: {
+            email,
+            name: displayName,
+            displayName,
+            emailVerified: true,
+            mustSetPassword: true,
+            role,
+          },
+        });
+        if (provisioning.inviteId) {
+          await tx.invite.updateMany({
+            where: { id: provisioning.inviteId, redeemedById: null },
+            data: { redeemedById: created.id },
+          });
+        }
+        return created;
+      });
+    } catch {
+      user = await prisma.user.findUnique({ where: { email } });
+      if (!user) {
+        return NextResponse.json(
+          { error: { code: "PROVISION_FAILED", message: "Could not provision account." } },
+          { status: 500 },
+        );
+      }
     }
   }
 
-  if (user.banned) {
+  if (isUserBanned(user)) {
     return NextResponse.json(
       { error: { code: "BANNED", message: user.banReason ?? "This account is suspended." } },
       { status: 403 },

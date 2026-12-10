@@ -421,10 +421,24 @@ export async function upsertNote(
   if (input.parentId !== null) {
     const parentRow = await prisma.note.findUnique({
       where: { id: input.parentId },
-      select: { id: true, userId: true, seriesId: true, chapterId: true, pageIndex: true },
+      select: {
+        id: true,
+        userId: true,
+        seriesId: true,
+        chapterId: true,
+        pageIndex: true,
+        parentId: true,
+        deletedAt: true,
+      },
     });
     if (!parentRow || parentRow.seriesId !== input.seriesId) {
       throw badRequest("That note is not part of this series");
+    }
+    if (parentRow.parentId !== null) {
+      throw badRequest("Replies cannot be nested more than one level deep");
+    }
+    if (parentRow.deletedAt !== null) {
+      throw badRequest("Cannot reply to a deleted note");
     }
     parent = {
       id: parentRow.id,
@@ -624,6 +638,7 @@ export async function getThread(
   const replies = await prisma.note.findMany({
     where: { parentId: noteId },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: 200,
     select: noteSelect,
   });
 

@@ -118,14 +118,6 @@ export async function updateAdminUser(
   }
 
   const losesAdmin = currentRole === "admin" && (roleChanged || input.banned === true);
-  if (losesAdmin) {
-    const otherAdmins = await prisma.user.count({
-      where: { role: "admin", banned: false, id: { not: target.id } },
-    });
-    if (otherAdmins === 0) {
-      throw badRequest("The last administrator cannot be demoted or banned");
-    }
-  }
 
   const data: Prisma.UserUpdateInput = {};
   if (input.role !== undefined) data.role = input.role;
@@ -142,10 +134,23 @@ export async function updateAdminUser(
     data.banReason = input.banReason ?? null;
   }
 
-  const updated = await prisma.user.update({
-    where: { id: targetId },
-    data,
-    select: adminUserSelect,
+  // Wrap the last-admin check + update under a transaction-scoped advisory lock
+  // so two admins cannot concurrently demote/ban each other and leave 0 admins.
+  const updated = await prisma.$transaction(async (tx) => {
+    if (losesAdmin) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(74619232)`;
+      const otherAdmins = await tx.user.count({
+        where: { role: "admin", banned: false, id: { not: target.id } },
+      });
+      if (otherAdmins === 0) {
+        throw badRequest("The last administrator cannot be demoted or banned");
+      }
+    }
+    return tx.user.update({
+      where: { id: targetId },
+      data,
+      select: adminUserSelect,
+    });
   });
 
   if (input.banned === true || (currentRole === "admin" && input.role === "member")) {

@@ -327,16 +327,19 @@ export async function writeChunk(
     if (written !== expected) {
       throw badRequest(`Chunk ${index} must be exactly ${expected} bytes, received ${written}`);
     }
+    await rename(temp, target);
   } catch (error) {
     // A rejected or interrupted chunk leaves nothing behind, so the client can
     // simply retry the same index.
     await rm(temp, { force: true });
     throw error;
   }
-  await rename(temp, target);
 
   return toUploadSessionView(record, await readReceivedChunks(id));
 }
+
+/** Per-session lock serializing concurrent `completeUpload` requests. */
+const completingById = new Map<string, Promise<UploadSessionView>>();
 
 /**
  * POST /api/uploads/:id/complete — concatenate the chunks into `file`.
@@ -346,6 +349,22 @@ export async function writeChunk(
  * once, not twice.
  */
 export async function completeUpload(userId: string, id: string): Promise<UploadSessionView> {
+  const inflight = completingById.get(id);
+  if (inflight) {
+    await inflight.catch(() => undefined);
+    const current = await requireOwned(userId, id);
+    if (current.complete) return toUploadSessionView(current, await listChunkIndexes(current));
+  }
+  const run = completeUploadUnlocked(userId, id);
+  completingById.set(id, run);
+  try {
+    return await run;
+  } finally {
+    if (completingById.get(id) === run) completingById.delete(id);
+  }
+}
+
+async function completeUploadUnlocked(userId: string, id: string): Promise<UploadSessionView> {
   const record = await requireOwned(userId, id);
   if (record.complete) return toUploadSessionView(record, await listChunkIndexes(record));
 
@@ -362,22 +381,26 @@ export async function completeUpload(userId: string, id: string): Promise<Upload
 
   const temp = `${payloadPath(id)}.${randomUUID().slice(0, 8)}.part`;
   let total = 0;
-  const handle = await open(temp, "w");
   try {
-    for (let index = 0; index < record.chunkCount; index += 1) {
-      const bytes = await readFile(chunkPath(id, index));
-      total += bytes.byteLength;
-      await handle.write(bytes);
+    const handle = await open(temp, "w");
+    try {
+      for (let index = 0; index < record.chunkCount; index += 1) {
+        const bytes = await readFile(chunkPath(id, index));
+        total += bytes.byteLength;
+        await handle.write(bytes);
+      }
+    } finally {
+      await handle.close();
     }
-  } finally {
-    await handle.close();
-  }
 
-  if (total !== record.size) {
-    await rm(temp, { force: true });
-    throw badRequest(`Upload is ${total} bytes but was declared as ${record.size}`);
+    if (total !== record.size) {
+      throw badRequest(`Upload is ${total} bytes but was declared as ${record.size}`);
+    }
+    await rename(temp, payloadPath(id));
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
   }
-  await rename(temp, payloadPath(id));
 
   const completed: UploadSessionRecord = { ...record, complete: true };
   await writeFileAtomic(

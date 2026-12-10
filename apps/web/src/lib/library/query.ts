@@ -72,13 +72,16 @@ export async function listLibrary(user: SessionUser, query: LibraryQuery): Promi
   const sort = resolveSort(query);
 
   // The FTS lookup runs first: its ids become part of the `where` that both
-  // the page and the total count share.
-  const ranked = query.q ? await searchSeriesIds(query.q) : null;
+  // the page and the total count share. Visibility and adult filters run
+  // inside the FTS query so inaccessible rows never consume the 500-row cap.
+  const ranked = query.q ? await searchSeriesIds(user, query.q) : null;
   const where = buildWhere(user, query, ranked?.map((row) => row.id) ?? null);
 
   const [page, total, statusCounts] = await Promise.all([
     selectPage(user, query, where, sort, cursor, ranked),
-    prisma.series.count({ where }),
+    sort === "progress"
+      ? prisma.libraryEntry.count({ where: { userId: user.id, series: where } })
+      : prisma.series.count({ where }),
     loadStatusCounts(user),
   ]);
 
@@ -161,7 +164,7 @@ async function loadStatusCounts(user: SessionUser): Promise<Record<ReadingStatus
  * Capped at 500 ids — far more than any page, and it keeps the id list that
  * feeds the Prisma `where` bounded.
  */
-async function searchSeriesIds(q: string): Promise<RankRow[]> {
+async function searchSeriesIds(user: SessionUser, q: string): Promise<RankRow[]> {
   return prisma.$queryRaw<RankRow[]>`
     SELECT s."id" AS id,
            ts_rank(
@@ -172,6 +175,8 @@ async function searchSeriesIds(q: string): Promise<RankRow[]> {
     WHERE s."search_vector" @@ (
             websearch_to_tsquery('simple', ${q}) || websearch_to_tsquery('english', ${q})
           )
+      AND (s."visibility" = 'SHARED' OR s."created_by_id" = ${user.id})
+      AND (${user.showAdult} OR s."is_adult" = false)
     ORDER BY rank DESC, s."id" ASC
     LIMIT 500
   `;
@@ -352,6 +357,9 @@ function seriesKeyset(
   const value = cursorFieldValue(spec, cursor.v);
 
   if (value === null) {
+    if (!spec.nullable) {
+      throw badRequest("Invalid cursor");
+    }
     // Nulls sort last, so the remainder is the rest of the null block.
     return {
       AND: [{ [spec.field]: null }, { id: { [comparator]: cursor.id } }],

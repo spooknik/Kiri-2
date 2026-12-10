@@ -68,6 +68,8 @@ export interface DownloadImageOptions {
   signal?: AbortSignal;
   /** Pre-fetched bytes (used by `spec.downloadPage`); skips the HTTP call. */
   body?: Buffer;
+  /** Lazy byte provider invoked only when the page is not already on disk. */
+  fetchBody?: () => Promise<Buffer | null | undefined> | Buffer | null | undefined;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -314,9 +316,11 @@ export async function downloadImage(options: DownloadImageOptions): Promise<Down
   };
 
   try {
-    if (options.body) {
-      consume(options.body);
-      await pipeline(Readable.from([options.body]), createWriteStream(tempPath));
+    const providedBody =
+      options.body ?? (options.fetchBody ? await options.fetchBody() : undefined);
+    if (providedBody) {
+      consume(providedBody);
+      await pipeline(Readable.from([providedBody]), createWriteStream(tempPath));
     } else {
       const response = await http.fetchWithRetry(url, {
         ...(options.referer === undefined ? {} : { referer: options.referer }),
@@ -443,7 +447,6 @@ export async function downloadAll(
       const page = pages[position];
       if (!page) return;
       try {
-        const body = options.download ? await options.download(page) : undefined;
         const image = await downloadImage({
           http: options.http,
           url: page.url,
@@ -455,7 +458,7 @@ export async function downloadAll(
           existing: existingByIndex.get(page.index),
           ...(options.force === undefined ? {} : { force: options.force }),
           signal: controller.signal,
-          ...(body ? { body } : {}),
+          ...(options.download ? { fetchBody: () => options.download!(page) } : {}),
         });
         results[position] = image;
         completed += 1;

@@ -250,7 +250,13 @@ export function rewriteSeriesLink(
   if (raw === "") return null;
   const match = raw.match(/^\/series\/([^/?#]+)([/?#].*)?$/);
   if (!match?.[1]) return null;
-  const mapped = resolveSeriesId(decodeURIComponent(match[1]));
+  let decodedId: string;
+  try {
+    decodedId = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  const mapped = resolveSeriesId(decodedId);
   if (!mapped) return null;
   const rest = match[2] ?? "";
   const query = rest.startsWith("?") || rest.startsWith("#") ? rest : "";
@@ -336,7 +342,7 @@ export function mapChapterOrigin(source: string | null | undefined): ChapterOrig
 
 /** Fallback dedupe key when a V1 series has no `mal_id`. */
 export function seriesMatchKey(title: string, createdById: string): string {
-  return `${title.trim().toLowerCase()} ${createdById}`;
+  return `${title.trim().toLowerCase()}\u0000${createdById}`;
 }
 
 /** Cut-off for the notification window, as a Date the SQL reader can use. */

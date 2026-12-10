@@ -41,7 +41,7 @@ export function useOfflineStatus(): OfflineStatus {
   }, []);
 
   const flush = useCallback(() => {
-    void flushSyncQueue();
+    void flushSyncQueue({ force: true });
   }, []);
 
   return { online, pendingOps, flush };

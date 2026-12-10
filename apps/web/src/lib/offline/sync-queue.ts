@@ -86,9 +86,14 @@ export function batchOps(ops: QueuedOp[], size = SYNC_BATCH_SIZE): QueuedOp[][] 
   return batches;
 }
 
+export interface FlushOptions {
+  /** Bypass exponential backoff (e.g. manual "Sync now" or browser `online` event). */
+  force?: boolean;
+}
+
 export interface SyncQueue {
   enqueue(op: SyncOp): Promise<void>;
-  flush(): Promise<FlushResult>;
+  flush(options?: FlushOptions): Promise<FlushResult>;
   /** Number of queued ops; also refreshes the cached count subscribers see. */
   count(): Promise<number>;
   /** Last known count without touching IndexedDB (for `useSyncExternalStore`). */
@@ -162,10 +167,10 @@ export function createSyncQueue(options: CreateSyncQueueOptions): SyncQueue {
       await refreshCount();
     },
 
-    async flush() {
+    async flush(flushOptions?: FlushOptions) {
       if (flushing) return { applied: 0, failed: 0, skipped: true, reason: "busy" };
       if (!isOnline()) return { applied: 0, failed: 0, skipped: true, reason: "offline" };
-      if (now() < nextAttemptAt) {
+      if (!flushOptions?.force && now() < nextAttemptAt) {
         return { applied: 0, failed: 0, skipped: true, reason: "backoff" };
       }
 
@@ -281,8 +286,8 @@ export function enqueueSyncOp(op: SyncOp): Promise<void> {
   return syncQueue.enqueue(op);
 }
 
-export function flushSyncQueue(): Promise<FlushResult> {
-  return syncQueue.flush();
+export function flushSyncQueue(options?: FlushOptions): Promise<FlushResult> {
+  return syncQueue.flush(options);
 }
 
 /** Clear in-memory backoff and count state when signing out or switching users. */

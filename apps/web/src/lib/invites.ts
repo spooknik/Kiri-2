@@ -115,11 +115,12 @@ export async function validateInviteToken(
  * request got there first, which is what makes an invite single use.
  */
 export async function consumeInvite(inviteId: string, redeemedById?: string): Promise<boolean> {
+  const now = new Date();
   const result = await prisma.invite.updateMany({
-    where: { id: inviteId, status: InviteStatus.PENDING },
+    where: { id: inviteId, status: InviteStatus.PENDING, expiresAt: { gt: now } },
     data: {
       status: InviteStatus.ACCEPTED,
-      redeemedAt: new Date(),
+      redeemedAt: now,
       ...(redeemedById ? { redeemedById } : {}),
     },
   });

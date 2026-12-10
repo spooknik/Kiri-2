@@ -267,6 +267,7 @@ export async function runV1Import(
     }
 
     const userOps: UserWrite[] = [];
+    const seenNewEmails = new Set<string>();
     for (const user of v1Users) {
       counts.users.read += 1;
       const email = normalizeEmail(user.email);
@@ -275,6 +276,19 @@ export async function runV1Import(
       const byEmail = usersByEmail.get(email);
       const existing = mapped ?? byEmail ?? null;
       const mode = mapped ? "update" : existing ? "attach" : "create";
+      if (mode === "create") {
+        if (seenNewEmails.has(email)) {
+          counts.users.skipped += 1;
+          warn({
+            code: "DUPLICATE_USER_EMAIL",
+            message: `Skipped duplicate V1 user email "${email}".`,
+            v1Table: "users",
+            v1Id: user.id,
+          });
+          continue;
+        }
+        seenNewEmails.add(email);
+      }
       const data = {
         email,
         name: user.display_name,
@@ -360,7 +374,7 @@ export async function runV1Import(
     const seriesByTitleCreator = new Map<string, string>();
     for (const row of existingSeries) {
       if (row.malId !== null && !seriesByMalId.has(row.malId)) seriesByMalId.set(row.malId, row.id);
-      const key = `${row.title.trim().toLowerCase()} ${row.createdById}`;
+      const key = `${row.title.trim().toLowerCase()}\u0000${row.createdById}`;
       if (!seriesByTitleCreator.has(key)) seriesByTitleCreator.set(key, row.id);
     }
 
@@ -420,7 +434,7 @@ export async function runV1Import(
 
       const mappedId = mappings.series.get(series.id);
       const mapped = mappedId ? seriesById.get(mappedId) : undefined;
-      const titleKey = `${series.title.trim().toLowerCase()} ${ownerId}`;
+      const titleKey = `${series.title.trim().toLowerCase()}\u0000${ownerId}`;
       const dedupedId =
         (series.mal_id !== null ? seriesByMalId.get(series.mal_id) : undefined) ??
         seriesByTitleCreator.get(titleKey);
@@ -449,7 +463,7 @@ export async function runV1Import(
           if (op.data.malId !== null && !seriesByMalId.has(op.data.malId)) {
             seriesByMalId.set(op.data.malId, v2Id);
           }
-          const key = `${op.data.title.trim().toLowerCase()} ${op.data.createdById}`;
+          const key = `${op.data.title.trim().toLowerCase()}\u0000${op.data.createdById}`;
           if (!seriesByTitleCreator.has(key)) seriesByTitleCreator.set(key, v2Id);
         }
       }
@@ -508,7 +522,7 @@ export async function runV1Import(
         where: { seriesId: { in: ids } },
         select: { id: true, userId: true, seriesId: true },
       });
-      for (const row of rows) existingEntries.set(`${row.userId} ${row.seriesId}`, row);
+      for (const row of rows) existingEntries.set(`${row.userId}\u0000${row.seriesId}`, row);
     }
 
     const entryOps: LibraryEntryWrite[] = [];
@@ -521,7 +535,7 @@ export async function runV1Import(
         continue;
       }
       const mapped = mappings.userSeries.get(entry.id);
-      const existing = existingEntries.get(`${userId} ${seriesId}`);
+      const existing = existingEntries.get(`${userId}\u0000${seriesId}`);
       const mode = mapped ? "update" : existing ? "attach" : "create";
       if (mode === "create") counts.libraryEntries.created += 1;
       else if (mode === "attach") counts.libraryEntries.reused += 1;
@@ -649,7 +663,7 @@ export async function runV1Import(
       }
       content.sources += 1;
 
-      const manifestFile = path.join(sourceDir, MANIFEST_FILE);
+      const manifestFile = path.join(/*turbopackIgnore: true*/ sourceDir, MANIFEST_FILE);
       if (!(await fileExists(manifestFile))) {
         content.manifestsMissing += 1;
         warn({
@@ -707,12 +721,25 @@ export async function runV1Import(
       counts.chapters.read += manifest.chapters.length;
       counts.pages.read += plannedPages;
 
-      const ingested = await writer.ingestSeries(seriesId, {
-        chapters: manifest.chapters.length,
-        pages: plannedPages,
-        existingChapters,
-        existingPages,
-      });
+      let ingested: Awaited<ReturnType<typeof writer.ingestSeries>>;
+      try {
+        ingested = await writer.ingestSeries(seriesId, {
+          chapters: manifest.chapters.length,
+          pages: plannedPages,
+          existingChapters,
+          existingPages,
+        });
+      } catch (err) {
+        content.failed += 1;
+        warn({
+          code: "INGEST_FAILED",
+          message: `Failed to ingest manifest for series ${rip.series_id}: ${err instanceof Error ? err.message : String(err)}`,
+          v1Table: "series_rips",
+          v1Id: rip.id,
+          seriesId,
+        });
+        continue;
+      }
       counts.chapters.created += ingested.chaptersCreated;
       counts.chapters.updated += ingested.chaptersUpdated;
       counts.chapters.reused += Math.max(
@@ -774,7 +801,7 @@ export async function runV1Import(
         where: { seriesId: { in: ids } },
         select: { id: true, userId: true, seriesId: true },
       });
-      for (const row of rows) existingPositions.set(`${row.userId} ${row.seriesId}`, row);
+      for (const row of rows) existingPositions.set(`${row.userId}\u0000${row.seriesId}`, row);
     }
 
     const positionOps: PositionWrite[] = [];
@@ -798,7 +825,7 @@ export async function runV1Import(
         });
       }
       const mapped = mappings.readerProgress.get(position.id);
-      const existing = existingPositions.get(`${userId} ${seriesId}`);
+      const existing = existingPositions.get(`${userId}\u0000${seriesId}`);
       const mode = mapped ? "update" : existing ? "attach" : "create";
       if (mode === "create") counts.positions.created += 1;
       else if (mode === "attach") counts.positions.reused += 1;
@@ -884,7 +911,7 @@ export async function runV1Import(
       const rows = await prisma.pluginCredential.findMany({
         select: { id: true, pluginId: true, host: true },
       });
-      for (const row of rows) existingCredentials.set(`${row.pluginId} ${row.host}`, row);
+      for (const row of rows) existingCredentials.set(`${row.pluginId}\u0000${row.host}`, row);
     }
     const pluginHosts = new Map(plugins.map((plugin) => [plugin.id, plugin.hosts]));
     const credentialOps: CredentialWrite[] = [];
@@ -922,7 +949,7 @@ export async function runV1Import(
         ? credential.site
         : (hosts[0] ?? credential.site);
       const mapped = mappings.siteCredentials.get(credential.id);
-      const existing = existingCredentials.get(`${pluginId} ${host}`);
+      const existing = existingCredentials.get(`${pluginId}\u0000${host}`);
       const mode = mapped ? "update" : existing ? "attach" : "create";
       if (mode === "create") counts.credentials.created += 1;
       else if (mode === "attach") counts.credentials.reused += 1;
@@ -1116,7 +1143,7 @@ function seriesChanged(
     existing.publicationYear !== data.publicationYear ||
     existing.totalChapters !== data.totalChapters ||
     existing.totalVolumes !== data.totalVolumes ||
-    existing.tags.join(" ") !== data.tags.join(" ") ||
+    existing.tags.join("\u0000") !== data.tags.join("\u0000") ||
     existing.sourceUrl !== data.sourceUrl ||
     existing.malId !== data.malId
   );

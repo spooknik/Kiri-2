@@ -49,6 +49,7 @@ import {
   saveProgress,
   subscribeProgressErrors,
 } from "@/lib/reader/progress";
+import { contentQueryKeys } from "@/lib/content-query-keys";
 import { readerKeys } from "@/lib/reader/query-keys";
 import { buildReaderSearch } from "@/lib/reader/url";
 
@@ -250,10 +251,17 @@ export function useReader(params: UseReaderParams): ReaderApi {
       patchChapterRead(id);
       void markChapterRead(id, true).then((ok) => {
         // Allow a retry (next page turn, or the end card) after a failed write.
-        if (!ok) markedReadRef.current.delete(id);
+        if (!ok) {
+          markedReadRef.current.delete(id);
+          return;
+        }
+        if (seriesId && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+          void queryClient.invalidateQueries({ queryKey: contentQueryKeys.chapters(seriesId) });
+          void queryClient.invalidateQueries({ queryKey: contentQueryKeys.continueReading });
+        }
       });
     },
-    [patchChapterRead],
+    [patchChapterRead, queryClient, seriesId],
   );
 
   const markCurrentChapterRead = useCallback(() => {

@@ -89,7 +89,9 @@ function decodeHtmlEntities(value) {
       const numeric = isHex
         ? Number.parseInt(entity.slice(2), 16)
         : Number.parseInt(entity.slice(1), 10);
-      return Number.isNaN(numeric) ? full : String.fromCodePoint(numeric);
+      return Number.isNaN(numeric) || numeric < 0 || numeric > 0x10ffff
+        ? full
+        : String.fromCodePoint(numeric);
     }
     return namedMap[entity.toLowerCase()] ?? full;
   });
@@ -108,7 +110,10 @@ function toAbsoluteUrl(value, baseUrl) {
 }
 
 function extractAttribute(tag, name) {
-  const regex = new RegExp(`${escapeRegex(name)}\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s>]+))`, "i");
+  const regex = new RegExp(
+    `(?:^|\\s)${escapeRegex(name)}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"']+))`,
+    "i",
+  );
   const match = tag.match(regex);
   return match ? decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? "") : null;
 }
@@ -323,23 +328,32 @@ function extractChapterItems(html, seriesUrl, seriesSlug) {
   const seen = new Set();
 
   for (const liMatch of html.matchAll(CHAPTER_LIST_ITEM)) {
+    const fullLi = liMatch[0];
     const block = liMatch[1];
     const hrefMatch = block.match(hrefPattern);
     if (!hrefMatch) continue;
 
-    const chapterUrl = toAbsoluteUrl(hrefMatch[1], seriesUrl);
+    let chapterUrl;
+    try {
+      chapterUrl = toAbsoluteUrl(hrefMatch[1], seriesUrl);
+    } catch {
+      continue;
+    }
     const slug = chapterSlugFromUrl(chapterUrl, seriesSlug);
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
+    if (!slug) continue;
+
+    const rawNumber = extractAttribute(fullLi, "data-number");
+    const number = rawNumber ? Number.parseFloat(rawNumber) : parseChapterNumberFromSlug(slug);
+    const lang = extractAttribute(fullLi, "data-lang");
+    const dedupeKey = `${(lang ?? "").toLowerCase()}:${slug}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
 
     const titleMatch = block.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
     const title = titleMatch ? stripTags(titleMatch[1]) : slug;
     const spanMatches = [...block.matchAll(/<span\b[^>]*>([\s\S]*?)<\/span>/gi)];
     const dateText =
       spanMatches.length > 0 ? stripTags(spanMatches[spanMatches.length - 1][1] || "") : undefined;
-    const rawNumber = extractAttribute(block, "data-number");
-    const number = rawNumber ? Number.parseFloat(rawNumber) : parseChapterNumberFromSlug(slug);
-    const lang = extractAttribute(block, "data-lang");
 
     chapters.push({
       slug,

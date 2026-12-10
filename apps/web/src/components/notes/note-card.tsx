@@ -125,7 +125,13 @@ export function NoteCard({
           <SpoilerShield
             reason={note.isSpoiler ? "spoiler" : "progress"}
             revealing={revealQuery.isFetching}
-            onReveal={() => setRevealed(true)}
+            onReveal={() => {
+              if (revealed && revealQuery.isError) {
+                void revealQuery.refetch();
+              } else {
+                setRevealed(true);
+              }
+            }}
           />
         ) : (
           <p className="whitespace-pre-wrap break-words text-foreground">{body}</p>

@@ -317,7 +317,12 @@ async function planPage(
   image: ManifestImage,
   existing: ExistingPage | undefined,
 ): Promise<PlannedPage | null> {
-  const filePath = chapterFilePath(seriesId, slug, image.file);
+  let filePath: string;
+  try {
+    filePath = chapterFilePath(seriesId, slug, image.file);
+  } catch {
+    return null;
+  }
   const bytes = await fileSize(filePath);
   if (bytes === null) return null;
 

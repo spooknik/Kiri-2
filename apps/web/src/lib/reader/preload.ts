@@ -8,6 +8,7 @@
  * requested this session; the browser would dedupe anyway, but the set also
  * keeps the reader from holding references to hundreds of decoded bitmaps.
  */
+const MAX_PRELOAD_CACHE = 200;
 const requested = new Set<string>();
 
 /** How many pages ahead the reader warms by default. */
@@ -40,9 +41,16 @@ export function preloadImages(urls: Iterable<string>): void {
   if (typeof window === "undefined" || typeof window.Image !== "function") return;
   for (const url of urls) {
     if (!url || requested.has(url)) continue;
+    if (requested.size >= MAX_PRELOAD_CACHE) {
+      const oldest = requested.values().next().value;
+      if (oldest !== undefined) requested.delete(oldest);
+    }
     requested.add(url);
     const image = new window.Image();
     image.decoding = "async";
+    image.onerror = () => {
+      requested.delete(url);
+    };
     image.src = url;
   }
 }

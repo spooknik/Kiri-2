@@ -18,6 +18,8 @@ export interface MentionCandidate {
 
 /** Characters that stop an `@` from starting a mention when they precede it. */
 const MENTION_BOUNDARY = /[\w@.]/;
+/** Characters that continue a word immediately after a candidate name. */
+const TRAILING_WORD_CHAR = /\w/;
 
 /**
  * Ids of every candidate mentioned in `body`, in first-appearance order and
@@ -37,13 +39,15 @@ export function findMentions(body: string, candidates: readonly MentionCandidate
   const found: string[] = [];
   const seen = new Set<string>();
 
-  for (let index = 0; index < body.length; index += 1) {
-    if (body[index] !== "@") continue;
-    const previous = index > 0 ? body[index - 1] : undefined;
+  for (let index = 0; index < haystack.length; index += 1) {
+    if (haystack[index] !== "@") continue;
+    const previous = index > 0 ? haystack[index - 1] : undefined;
     if (previous !== undefined && MENTION_BOUNDARY.test(previous)) continue;
 
     for (const candidate of byLength) {
       if (!haystack.startsWith(candidate.needle, index + 1)) continue;
+      const after = haystack[index + 1 + candidate.needle.length];
+      if (after !== undefined && TRAILING_WORD_CHAR.test(after)) continue;
       if (!seen.has(candidate.id)) {
         seen.add(candidate.id);
         found.push(candidate.id);

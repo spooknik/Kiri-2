@@ -32,7 +32,7 @@ export const noteSelect = {
   userId: true,
   user: { select: { id: true, displayName: true } },
   chapter: { select: { id: true, title: true, number: true, sortIndex: true } },
-  _count: { select: { replies: true } },
+  _count: { select: { replies: { where: { deletedAt: null } } } },
 } satisfies Prisma.NoteSelect;
 
 export type NoteRow = Prisma.NoteGetPayload<{ select: typeof noteSelect }>;
@@ -73,7 +73,7 @@ export function toNoteView(row: NoteRow, options: NoteViewOptions): NoteView {
     author: { id: row.user.id, displayName: row.user.displayName },
     parentId: row.parentId,
     isSpoiler: row.isSpoiler,
-    hidden: options.hidden,
+    hidden: deleted ? false : options.hidden,
     replyCount: row._count.replies,
     canEdit: !deleted && row.userId === options.viewerId,
     editedAt: row.editedAt?.toISOString() ?? null,

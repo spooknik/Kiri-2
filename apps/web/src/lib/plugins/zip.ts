@@ -79,6 +79,8 @@ export type EntryVerdict =
  * refuse it. Directory entries are reported separately because they are normal
  * and simply carry no bytes.
  */
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
 export function classifyEntry(fileName: string): EntryVerdict {
   if (fileName.includes("\0")) return { ok: false, reason: "unsafe" };
   const normalized = fileName.replaceAll("\\", "/");
@@ -88,7 +90,14 @@ export function classifyEntry(fileName: string): EntryVerdict {
   const segments = normalized.split("/").filter((segment) => segment !== "" && segment !== ".");
   if (segments.some((segment) => segment === "..")) return { ok: false, reason: "unsafe" };
   // Windows reserves these; a name ending in a dot or space is also trouble.
-  if (segments.some((segment) => segment.endsWith(" "))) return { ok: false, reason: "unsafe" };
+  if (
+    segments.some(
+      (segment) =>
+        segment.endsWith(" ") || segment.endsWith(".") || WINDOWS_RESERVED_NAME.test(segment),
+    )
+  ) {
+    return { ok: false, reason: "unsafe" };
+  }
   if (segments.length === 0 || normalized.endsWith("/")) return { ok: false, reason: "directory" };
   return { ok: true, segments };
 }
@@ -245,10 +254,12 @@ export async function extractZipSafely(
   const maxEntryBytes = options.maxEntryBytes ?? MAX_ENTRY_BYTES;
 
   const plan: { entryName: string; segments: string[] }[] = [];
+  let totalEntries = 0;
   const listing = await openZip(zipPath);
   try {
     await forEachEntry(listing, (entry: yauzl.Entry) => {
-      if (plan.length >= maxEntries) {
+      totalEntries += 1;
+      if (totalEntries > maxEntries) {
         throw new ZipError("TOO_MANY_ENTRIES", `The archive has more than ${maxEntries} entries`);
       }
       if (isSymlinkEntry(entry)) {

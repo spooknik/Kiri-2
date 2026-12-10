@@ -10,10 +10,17 @@
  * content store's `uploadsDir()` (`DATA_ROOT/tmp/uploads/<uploadId>/file`).
  */
 import { copyFile, mkdir, rename, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { ApiError } from "@/lib/api";
 import { createLocalChapter, type LocalPageFile } from "@/lib/content/chapters";
-import { chapterDir as storeChapterDir, resolveInside, uploadsDir } from "@/lib/content/store";
+import {
+  chapterDir as storeChapterDir,
+  removeDirSafe,
+  resolveInside,
+  uploadsDir,
+} from "@/lib/content/store";
 import { JobFailure, registerJobHandler, type JobContext } from "@/lib/jobs/types";
 import { chapterSlugForSha, renderPdfToImages, sha256File } from "@/lib/media/pdf";
 import { prisma } from "@/lib/prisma";
@@ -116,25 +123,25 @@ export async function handlePdfImport(ctx: JobContext): Promise<PdfImportResult>
   ctx.log(`Rendered ${rendered.pages.length} pages; moving into the library`);
 
   const chapterDir = storeChapterDir(config.seriesId, slug);
-  await mkdir(chapterDir, { recursive: true });
-
-  const pages: LocalPageFile[] = [];
-  for (const page of rendered.pages) {
-    const targetPath = path.join(chapterDir, path.basename(page.path));
-    await moveFile(page.path, targetPath);
-    pages.push({
-      path: targetPath,
-      index: page.index,
-      bytes: page.bytes,
-      sha256: page.sha256,
-      width: page.width,
-      height: page.height,
-      mime: "image/webp",
-    });
-  }
-
   let created;
   try {
+    await mkdir(chapterDir, { recursive: true });
+
+    const pages: LocalPageFile[] = [];
+    for (const page of rendered.pages) {
+      const targetPath = path.join(chapterDir, path.basename(page.path));
+      await moveFile(page.path, targetPath);
+      pages.push({
+        path: targetPath,
+        index: page.index,
+        bytes: page.bytes,
+        sha256: page.sha256,
+        width: page.width,
+        height: page.height,
+        mime: "image/webp",
+      });
+    }
+
     created = await createLocalChapter({
       seriesId: config.seriesId,
       slug,
@@ -145,7 +152,8 @@ export async function handlePdfImport(ctx: JobContext): Promise<PdfImportResult>
       pages,
     });
   } catch (error) {
-    if (isUniqueConstraintError(error)) {
+    await removeDirSafe(chapterDir).catch(() => undefined);
+    if (isUniqueConstraintError(error) || (error instanceof ApiError && error.status === 409)) {
       throw new JobFailure(
         "DUPLICATE_PDF",
         `Series already has a chapter for this PDF (slug ${slug})`,
@@ -155,8 +163,15 @@ export async function handlePdfImport(ctx: JobContext): Promise<PdfImportResult>
   }
 
   try {
-    const uploadDir = path.dirname(uploadPath);
-    await rm(uploadDir, { recursive: true, force: true });
+    const uploadDir = path.resolve(path.dirname(uploadPath));
+    const allowedRoots = [path.resolve(uploadsDir()), path.resolve(os.tmpdir())];
+    const isSafeChild = allowedRoots.some((root) => {
+      const rel = path.relative(root, uploadDir);
+      return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+    });
+    if (isSafeChild) {
+      await rm(uploadDir, { recursive: true, force: true });
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     ctx.log(`Could not clean up upload directory: ${message}`);
@@ -165,4 +180,7 @@ export async function handlePdfImport(ctx: JobContext): Promise<PdfImportResult>
   return { chapterId: created.chapterId, pageCount: created.pageCount, slug };
 }
 
-registerJobHandler("PDF_IMPORT", handlePdfImport);
+registerJobHandler("PDF_IMPORT", handlePdfImport, {
+  maxAttempts: 1,
+  timeoutMs: 2 * 60 * 60 * 1000,
+});

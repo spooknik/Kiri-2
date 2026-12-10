@@ -13,7 +13,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useToast } from "@/components/ui";
-import { api, type ApiClientError } from "@/lib/api-client";
+import { api, ApiClientError } from "@/lib/api-client";
 import type {
   ChapterDetail,
   ChapterListResponse,
@@ -22,6 +22,8 @@ import type {
   UpdateChapterInput,
 } from "@/lib/contracts/content";
 import { contentQueryKeys } from "@/lib/content-query-keys";
+import { getProgressTransport } from "@/lib/reader/progress";
+import { readerKeys } from "@/lib/reader/query-keys";
 import { useSeriesJobs } from "./use-jobs";
 
 const CHAPTERS_STALE_TIME_MS = 30_000;
@@ -45,25 +47,15 @@ export function useChapters(seriesId: string): UseQueryResult<ChapterListRespons
 
 type SetChapterReadVariables = { chapterId: string; read: boolean };
 
-/** PUT /api/chapters/:id/read — optimistic toggle in the chapters cache. */
+/** PUT /api/chapters/:id/read — optimistic toggle via progress transport (queues offline). */
 export function useSetChapterRead(
   seriesId: string,
-): UseMutationResult<
-  void,
-  ApiClientError,
-  SetChapterReadVariables,
-  { previous?: ChapterListResponse }
-> {
+): UseMutationResult<void, Error, SetChapterReadVariables, { previous?: ChapterListResponse }> {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  return useMutation<
-    void,
-    ApiClientError,
-    SetChapterReadVariables,
-    { previous?: ChapterListResponse }
-  >({
-    mutationFn: ({ chapterId, read }) => api.put<void>(`/api/chapters/${chapterId}/read`, { read }),
+  return useMutation<void, Error, SetChapterReadVariables, { previous?: ChapterListResponse }>({
+    mutationFn: ({ chapterId, read }) => getProgressTransport().setChapterRead(chapterId, read),
     onMutate: async ({ chapterId, read }) => {
       await queryClient.cancelQueries({ queryKey: contentQueryKeys.chapters(seriesId) });
       const previous = queryClient.getQueryData<ChapterListResponse>(
@@ -88,14 +80,18 @@ export function useSetChapterRead(
       if (context?.previous) {
         queryClient.setQueryData(contentQueryKeys.chapters(seriesId), context.previous);
       }
+      const isOffline = error instanceof ApiClientError && error.isOffline;
       toast({
-        title: error.isOffline ? "Couldn't save — you're offline" : "Couldn't update chapter",
-        description: error.isOffline ? undefined : error.message,
+        title: isOffline ? "Couldn't save — you're offline" : "Couldn't update chapter",
+        description: isOffline ? undefined : error.message,
         tone: "danger",
       });
     },
     onSettled: () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       void queryClient.invalidateQueries({ queryKey: contentQueryKeys.chapters(seriesId) });
+      void queryClient.invalidateQueries({ queryKey: readerKeys.chapters(seriesId) });
+      void queryClient.invalidateQueries({ queryKey: contentQueryKeys.continueReading });
     },
   });
 }

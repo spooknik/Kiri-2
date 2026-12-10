@@ -119,13 +119,15 @@ export async function resolveCloudflareProvisioning(
   if (userCount === 0) {
     return { allowed: true, role: "admin", inviteId: null };
   }
-  const settings = await getAppSettings();
-  if (settings.registrationMode === RegistrationMode.OPEN) {
-    return { allowed: true, role: "member", inviteId: null };
-  }
+  // Check pinned invites before OPEN mode so an admin invite is honoured even
+  // when open registration is enabled.
   const invite = await findPendingInviteForEmail(email);
   if (invite) {
     return { allowed: true, role: normalizeRole(invite.role), inviteId: invite.id };
+  }
+  const settings = await getAppSettings();
+  if (settings.registrationMode === RegistrationMode.OPEN) {
+    return { allowed: true, role: "member", inviteId: null };
   }
   return { allowed: false };
 }

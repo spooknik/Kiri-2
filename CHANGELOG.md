@@ -4,6 +4,17 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.6 (2026-12-10)
+
+### Plugins
+
+- Fixed series re-attached by a plugin install (Kiri 1.x imports waiting for
+  that site, or series whose plugin was broken) getting stuck on "Sync
+  queued…": the install now queues a real sync for each one that has a URL,
+  instead of leaving them for the auto-sync sweep, which never reached them
+  with auto-sync off. These run as auto-syncs, so no per-series "Sync
+  finished" notification.
+
 ## 2.0.0-alpha.5 (2026-12-10)
 
 ### Browser Plugins & SDK

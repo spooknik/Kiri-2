@@ -249,8 +249,42 @@ describe("POST /api/plugins", () => {
 
     const source = await prisma.source.findUniqueOrThrow({ where: { seriesId: series.id } });
     expect(source.pluginId).toBe("template");
-    expect(source.status).toBe("PENDING");
     expect(job.result).toMatchObject({ sourcesReattached: 1 });
+
+    // Re-attaching queues a real sync ("Sync queued…" must not be a promise
+    // nothing keeps). The helper drains the queue, so it has already run —
+    // and failed, since the parked URL points nowhere — and the source shows
+    // that outcome instead of waiting on a job that does not exist.
+    const syncs = await prisma.job.findMany({
+      where: { seriesId: series.id, kind: "SOURCE_SYNC" },
+    });
+    expect(syncs).toHaveLength(1);
+    expect(syncs[0]).toMatchObject({ sourceId: source.id, pluginId: "template" });
+    expect(syncs[0]?.status).not.toBe("QUEUED");
+    expect(source.status).not.toBe("PENDING");
+  });
+
+  it("does not queue a sync for a re-attached source that has no URL", async () => {
+    const admin = await createTestUser({ role: "admin" });
+    const series = await prisma.series.create({
+      data: { title: "No URL", sortTitle: "no url", createdById: admin.id },
+    });
+    await prisma.source.create({
+      data: {
+        seriesId: series.id,
+        pluginId: null,
+        normalizedUrl: null,
+        status: "NEEDS_PLUGIN",
+        configJson: { v1Site: "template" },
+      },
+    });
+
+    const job = await install(admin, buildTemplateZip());
+    expect(job.status).toBe("SUCCEEDED");
+    expect(await prisma.source.findUniqueOrThrow({ where: { seriesId: series.id } })).toMatchObject(
+      { pluginId: "template", status: "UNCONFIGURED" },
+    );
+    expect(await prisma.job.count({ where: { seriesId: series.id, kind: "SOURCE_SYNC" } })).toBe(0);
   });
 });
 

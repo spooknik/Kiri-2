@@ -49,7 +49,9 @@ import {
   upsertPluginRow,
 } from "@/lib/plugins/registry";
 import { bundledSdkVersion, linkSdk, resolveSdkDir } from "@/lib/plugins/sdk-link";
+import { enqueueAutoSync } from "@/lib/plugins/source";
 import { extractZipSafely, ZipError } from "@/lib/plugins/zip";
+import { triggerJobProcessing } from "@/lib/jobs/runner";
 import { prisma } from "@/lib/prisma";
 import { deleteUploadSession, takeCompletedUpload } from "@/lib/uploads/sessions";
 
@@ -724,7 +726,13 @@ export async function installPlugin(
 /**
  * Attach every source that was waiting for this plugin — the ones the V1
  * importer parked with `configJson.v1Site`, plus any that kept the FK while
- * the plugin was BROKEN.
+ * the plugin was BROKEN — and queue a sync for each one that knows its URL.
+ *
+ * PENDING is shown as "Sync queued…", so it must come with a real job: the
+ * auto-sync sweep only reaches a source once it is due, and never when
+ * auto-sync is off, which left re-attached series parked on that label. The
+ * jobs are queued as auto-syncs, so installing a plugin with many waiting
+ * series does not send a "Sync finished" notification per series.
  */
 export async function reattachSources(pluginId: string): Promise<number> {
   const waiting = await prisma.source.findMany({
@@ -734,9 +742,10 @@ export async function reattachSources(pluginId: string): Promise<number> {
         { pluginId, status: "NEEDS_PLUGIN" },
       ],
     },
-    select: { id: true, pluginId: true, normalizedUrl: true },
+    select: { id: true, seriesId: true, pluginId: true, normalizedUrl: true },
   });
 
+  let queued = 0;
   for (const source of waiting) {
     await prisma.source.update({
       where: { id: source.id },
@@ -746,8 +755,16 @@ export async function reattachSources(pluginId: string): Promise<number> {
         lastErrorCode: null,
       },
     });
+    if (!source.normalizedUrl) continue;
+    try {
+      await enqueueAutoSync(source.seriesId, source.id, pluginId);
+      queued += 1;
+    } catch {
+      // 409: a sync for this series is already queued or running.
+    }
   }
   await reviveSourcesFor(pluginId);
+  if (queued > 0) triggerJobProcessing();
   return waiting.length;
 }
 

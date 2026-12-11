@@ -1,11 +1,16 @@
+import { captureEntryForUrl, matchCapturePage, originsForEntry } from "./capture.js";
+import { matchKnownHost } from "./cookies.js";
+
 const statusEl = document.getElementById("status");
 const hostsListEl = document.getElementById("hostsList");
 const currentHostEl = document.getElementById("currentHost");
-const captureCurrentBtn = document.getElementById("captureCurrent");
+const currentSubEl = document.getElementById("currentSub");
+const currentActionBtn = document.getElementById("currentAction");
 
-function originsFor(host) {
-  return [`*://${host}/*`, `*://*.${host}/*`];
-}
+// What the current-tab button does right now: send this page, send this
+// site's cookies, or nothing. Set by renderCurrentTab().
+let currentAction = null;
+let currentTab = null;
 
 function formatLastCapture(entry) {
   if (!entry) return "never";
@@ -19,19 +24,136 @@ function formatLastCapture(entry) {
   return `${days}d ago`;
 }
 
-// Must run from a direct user gesture (a button's click handler) —
-// chrome.permissions.request() rejects a call that isn't.
-async function grantHost(host) {
-  return chrome.permissions.request({ origins: originsFor(host) });
+const PAGE_FAILURES = {
+  "http-401": "Kiri rejected the extension token — check Options.",
+  "http-404": "Kiri has no capture plugin for this site. Paused until the site list refreshes.",
+  "http-413": "Page too large for Kiri.",
+  "http-422": "Kiri doesn't accept this as a series or chapter page.",
+  "http-429": "Kiri is busy with pages — try again in a minute.",
+  "http-507": "Kiri's page storage is full.",
+  "too-large": "Page is over 5 MB — not sent.",
+  challenge: "Cloudflare check or error page — not sent. Finish the check, then send again.",
+  "not-a-capture-page": "Not a series or chapter page.",
+  "no-access": "Can't read this tab — reopen this popup on the page, or Grant the site.",
+  "no-page": "No page to send.",
+  "no-instance-url": "Not configured — set your Kiri instance in Options.",
+  "network-error": "Couldn't reach Kiri.",
+  "invalid-response": "Kiri's answer wasn't understood — is the server up to date?",
+};
+
+/** A page-send result as one line for the popup: `{ text, tone: "ok" | "err" | "" }`. */
+function describePageResult(result) {
+  if (!result) return { text: "No answer from the extension.", tone: "err" };
+  if (result.skipped) {
+    const text =
+      result.reason === "cooldown" ? "Sent less than a minute ago." : "Unchanged since last send.";
+    return { text, tone: "" };
+  }
+  if (result.ok) {
+    const queued = result.queued ? ", sync queued" : ", saved";
+    if (result.matched === "series") {
+      return { text: `${result.seriesTitle || "Series"} — series page${queued}`, tone: "ok" };
+    }
+    if (result.matched === "chapter") {
+      const prefix = result.seriesTitle ? `${result.seriesTitle} — chapter` : "Chapter";
+      return { text: `${prefix} page${queued}`, tone: "ok" };
+    }
+    return { text: "Not matched to a series in Kiri", tone: "" };
+  }
+  const known = PAGE_FAILURES[result.reason];
+  if (known) return { text: known, tone: "err" };
+  if (/^http-\d+$/.test(result.reason || "")) {
+    return { text: `Kiri answered HTTP ${result.reason.slice(5)}.`, tone: "err" };
+  }
+  return { text: `Failed: ${result.reason || "unknown"}.`, tone: "err" };
 }
 
-async function getCurrentTabHostname() {
+// Must run from a direct user gesture (a button's click handler, before any
+// other await) — chrome.permissions.request() rejects a call that isn't.
+async function grantEntry(entry) {
+  return chrome.permissions.request({ origins: originsForEntry(entry) });
+}
+
+async function getCurrentTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.url) return null;
   try {
-    return tab?.url ? new URL(tab.url).hostname : "";
+    return { id: tab.id, url: tab.url, hostname: new URL(tab.url).hostname };
   } catch {
-    return "";
+    return null;
   }
+}
+
+function setStatus(text, tone) {
+  statusEl.textContent = text;
+  statusEl.className = `status${tone ? ` ${tone}` : ""}`;
+}
+
+function renderCurrentTab(status) {
+  const hosts = status?.hosts ?? [];
+  currentHostEl.textContent = currentTab?.hostname || "(no page)";
+  currentSubEl.textContent = "";
+  currentAction = null;
+  currentActionBtn.textContent = "Send cookies";
+  currentActionBtn.disabled = true;
+  if (!currentTab) return;
+
+  const captureEntry = captureEntryForUrl(currentTab.url, hosts);
+  if (captureEntry) {
+    const kind = matchCapturePage(captureEntry, currentTab.url);
+    currentActionBtn.textContent = "Send this page";
+    currentSubEl.textContent = kind
+      ? `${kind === "series" ? "Series" : "Chapter"} page · ${captureEntry.pluginName}`
+      : "Not a series or chapter page";
+    if (kind && status?.instanceUrl) {
+      currentAction = { type: "page", entry: captureEntry };
+      currentActionBtn.disabled = false;
+    }
+    return;
+  }
+
+  const cookieHosts = hosts.filter((entry) => entry.cookie).map((entry) => entry.host);
+  const matched = matchKnownHost(currentTab.hostname, cookieHosts);
+  if (matched) {
+    currentAction = { type: "cookie", entry: hosts.find((entry) => entry.host === matched) };
+    currentActionBtn.disabled = false;
+  } else {
+    currentSubEl.textContent = "Not a site your plugins use";
+  }
+}
+
+function metaLine(text, tone) {
+  const meta = document.createElement("span");
+  meta.className = `host-meta${tone ? ` ${tone}` : ""}`;
+  meta.textContent = text;
+  return meta;
+}
+
+function autoSendToggle(entry, enabled) {
+  const label = document.createElement("label");
+  label.className = "toggle";
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = enabled;
+  checkbox.addEventListener("change", async () => {
+    const { captureAuto = {} } = await chrome.storage.local.get(["captureAuto"]);
+    if (checkbox.checked) {
+      delete captureAuto[entry.host];
+    } else {
+      captureAuto[entry.host] = false;
+    }
+    await chrome.storage.local.set({ captureAuto });
+  });
+  label.append(checkbox, document.createTextNode("Send pages automatically"));
+  return label;
+}
+
+async function sendCookies(host) {
+  const result = await chrome.runtime.sendMessage({ type: "kiri-capture", host, force: true });
+  if (!result?.ok && result?.reason !== "throttled") {
+    return `Sending cookies for ${host} failed: ${result?.reason || "unknown"}.`;
+  }
+  return null;
 }
 
 async function render() {
@@ -39,15 +161,17 @@ async function render() {
   hostsListEl.innerHTML = "";
 
   if (!status || !status.instanceUrl) {
-    statusEl.textContent = "Not configured — open Options to set your Kiri instance and token.";
-    statusEl.className = "status err";
+    setStatus("Not configured — open Options to set your Kiri instance and token.", "err");
   } else if (status.hosts.length === 0) {
-    statusEl.textContent = `Connected to ${status.instanceUrl}. No plugins need cookies yet.`;
-    statusEl.className = "status ok";
+    setStatus(`Connected to ${status.instanceUrl}. No plugins need your browser yet.`, "ok");
   } else {
-    statusEl.textContent = `Connected to ${status.instanceUrl}. ${status.hosts.length} site(s) registered.`;
-    statusEl.className = "status ok";
+    setStatus(
+      `Connected to ${status.instanceUrl}. ${status.hosts.length} site(s) registered.`,
+      "ok",
+    );
   }
+
+  renderCurrentTab(status);
 
   if (!status?.hosts?.length) {
     const empty = document.createElement("p");
@@ -60,6 +184,7 @@ async function render() {
   const granted = new Set(status.granted ?? []);
   for (const entry of status.hosts) {
     const isGranted = granted.has(entry.host);
+    const uses = [entry.cookie && "cookies", entry.capture && "pages"].filter(Boolean).join(" + ");
 
     const row = document.createElement("div");
     row.className = "host-row";
@@ -72,92 +197,120 @@ async function render() {
     label.className = "host-label";
     label.textContent = entry.host;
     top.append(dot, label);
+    row.append(top);
 
-    const meta = document.createElement("span");
-    meta.className = "host-meta";
-    meta.textContent = isGranted
-      ? `${entry.pluginName} · last capture: ${formatLastCapture(status.lastCapture?.[entry.host])}`
-      : `${entry.pluginName} · not granted`;
+    row.append(metaLine(`${entry.pluginName} · ${uses}${isGranted ? "" : " · not granted"}`));
 
-    const action = document.createElement("button");
-    action.className = "small" + (isGranted ? " secondary" : "");
-    action.textContent = isGranted ? "Capture now" : "Grant";
-    action.addEventListener("click", async () => {
-      action.disabled = true;
-      let captureError = null;
-      try {
-        if (isGranted) {
-          const result = await chrome.runtime.sendMessage({
-            type: "kiri-capture",
-            host: entry.host,
-            force: true,
-          });
-          if (!result?.ok && result?.reason !== "throttled") {
-            captureError = `Capture for ${entry.host} failed: ${result?.reason || "unknown"}.`;
-          }
-        } else {
-          const grantedNow = await grantHost(entry.host);
-          if (grantedNow) {
-            const result = await chrome.runtime.sendMessage({
-              type: "kiri-capture",
-              host: entry.host,
-              force: true,
-            });
-            if (!result?.ok && result?.reason !== "throttled") {
-              captureError = `Capture for ${entry.host} failed: ${result?.reason || "unknown"}.`;
+    if (entry.capture) {
+      const last = status.lastPage?.[entry.host];
+      if (last) {
+        const { text, tone } = describePageResult(last);
+        row.append(metaLine(`Last page ${formatLastCapture(last)}: ${text}`, tone));
+      } else if (isGranted) {
+        row.append(metaLine("No pages sent yet — open a series or chapter page."));
+      }
+    }
+
+    if (!isGranted && entry.capture) {
+      row.append(
+        metaLine(
+          "Granting lets Kiri copy the series and chapter pages you open here. If you're " +
+            "logged in, a page can include your account details; it goes only to your Kiri.",
+        ),
+      );
+    }
+
+    if (isGranted && entry.cookie) {
+      row.append(metaLine(`Cookies sent: ${formatLastCapture(status.lastCapture?.[entry.host])}`));
+    }
+
+    if (isGranted && entry.capture) {
+      const last = status.lastPage?.[entry.host];
+      if (status.captureStopped?.[entry.host] && last?.reason !== "http-404") {
+        row.append(metaLine(PAGE_FAILURES["http-404"], "err"));
+      }
+      row.append(autoSendToggle(entry, status.captureAuto?.[entry.host] !== false));
+    }
+
+    if (!isGranted || entry.cookie) {
+      const action = document.createElement("button");
+      action.className = "small" + (isGranted ? " secondary" : "");
+      action.textContent = isGranted ? "Send cookies" : "Grant";
+      action.addEventListener("click", async () => {
+        action.disabled = true;
+        let error = null;
+        try {
+          if (isGranted) {
+            error = await sendCookies(entry.host);
+          } else {
+            const grantedNow = await grantEntry(entry);
+            if (grantedNow && entry.cookie) {
+              error = await sendCookies(entry.host);
             }
           }
+        } catch (caught) {
+          error = `${entry.host}: ${caught?.message || "unknown error"}.`;
         }
-      } catch (error) {
-        captureError = `Capture for ${entry.host} failed: ${error?.message || "unknown"}.`;
-      }
-      await render();
-      if (captureError) {
-        statusEl.textContent = captureError;
-        statusEl.className = "status err";
-      }
-    });
+        await render();
+        if (error) setStatus(error, "err");
+      });
+      row.append(action);
+    }
 
-    row.append(top, meta, action);
     hostsListEl.appendChild(row);
   }
 }
 
-async function initCurrentTab() {
-  const hostname = await getCurrentTabHostname();
-  currentHostEl.textContent = hostname || "(no page)";
-  captureCurrentBtn.disabled = !hostname;
-  captureCurrentBtn.addEventListener("click", async () => {
-    captureCurrentBtn.disabled = true;
-    let captureError = null;
-    try {
-      const grantedNow = await grantHost(hostname);
+currentActionBtn.addEventListener("click", async () => {
+  const action = currentAction;
+  if (!action || !currentTab) return;
+  currentActionBtn.disabled = true;
+  let message = null;
+  try {
+    if (action.type === "page") {
+      setStatus("Sending…", "");
+      // No grant needed: opening this popup from the toolbar gave the
+      // extension activeTab access to this one tab.
+      const result = await chrome.runtime.sendMessage({
+        type: "kiri-send-page",
+        tabId: currentTab.id,
+      });
+      message = describePageResult(result);
+    } else {
+      const grantedNow = await grantEntry(action.entry);
       if (grantedNow) {
-        const result = await chrome.runtime.sendMessage({
-          type: "kiri-capture",
-          host: hostname,
-          force: true,
-        });
-        if (!result?.ok && result?.reason !== "throttled") {
-          captureError = `Capture for ${hostname} failed: ${result?.reason || "unknown"}.`;
-        }
+        setStatus("Sending…", "");
+        const error = await sendCookies(action.entry.host);
+        message = error ? { text: error, tone: "err" } : { text: "Cookies sent.", tone: "ok" };
       }
-    } catch (error) {
-      captureError = `Capture for ${hostname} failed: ${error?.message || "unknown"}.`;
-    } finally {
-      captureCurrentBtn.disabled = false;
     }
-    await render();
-    if (captureError) {
-      statusEl.textContent = captureError;
-      statusEl.className = "status err";
-    }
-  });
-}
+  } catch (error) {
+    message = { text: `Failed: ${error?.message || "unknown"}.`, tone: "err" };
+  }
+  await render();
+  if (message) setStatus(message.text, message.tone);
+});
+
+const refreshBtn = document.getElementById("refresh");
+refreshBtn.addEventListener("click", async () => {
+  refreshBtn.disabled = true;
+  setStatus("Refreshing the site list…", "");
+  let result = null;
+  try {
+    result = await chrome.runtime.sendMessage({ type: "kiri-refresh" });
+  } catch (error) {
+    result = { ok: false, reason: error?.message || "unknown" };
+  }
+  await render();
+  refreshBtn.disabled = false;
+  if (!result?.ok) setStatus(`Couldn't refresh: ${result?.reason || "unknown"}.`, "err");
+});
 
 document.getElementById("openOptions").addEventListener("click", () => {
   chrome.runtime.openOptionsPage();
 });
 
-void initCurrentTab();
-void render();
+void (async () => {
+  currentTab = await getCurrentTab();
+  await render();
+})();

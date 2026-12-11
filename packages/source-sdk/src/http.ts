@@ -8,10 +8,24 @@
  * Neutral by policy: there is no TLS-fingerprint spoofing, no stealth patching
  * and no challenge solving here. A site that needs those must be handled by a
  * plugin that vendors its own tooling (see `docs/PLUGINS.md`).
+ *
+ * Capture mode (`capture` option): pages on capture hosts are read from the
+ * captures in `KIRI_CAPTURE_DIR` and never requested; every other request must
+ * go to a `fetchHosts` host. See `capture.ts`.
  */
 import { Buffer } from "node:buffer";
 
-import { PluginError } from "./errors.js";
+import {
+  CaptureStore,
+  hostMatchesPattern,
+  hostnameOf,
+  isCaptureHost,
+  originOf,
+  parseTestFetchOrigins,
+  TEST_FETCH_ORIGINS_ENV,
+  type CaptureConfig,
+} from "./capture.js";
+import { isPluginError, PluginError } from "./errors.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -59,6 +73,23 @@ export interface HttpClientOptions {
   onRetry?: (info: RetryInfo) => void;
   /** Environment used for cookie/User-Agent fallback. Defaults to `process.env`. */
   env?: Record<string, string | undefined>;
+  /**
+   * Capture mode: the validated `capture` block of the descriptor. Pages on
+   * its `hosts` are served by `fetchText`/`fetchJson` from `captureDir` and
+   * never requested; any other request must target a `fetchHosts` host (or
+   * one of `testFetchOrigins`), else it throws `INTERNAL` before touching the
+   * network. `definePlugin` sets this from `kiri-plugin.json`.
+   */
+  capture?: CaptureConfig;
+  /** Directory of captured pages. Falls back to `KIRI_CAPTURE_DIR`. */
+  captureDir?: string;
+  /**
+   * Test only: loopback origins (`http://127.0.0.1:53412`) reachable in
+   * capture mode on top of `capture.fetchHosts`, matched on scheme + host +
+   * port. Falls back to `KIRI_TEST_FETCH_ORIGINS`; anything that is not a
+   * loopback origin with an explicit port voids the whole list.
+   */
+  testFetchOrigins?: readonly string[];
 }
 
 export interface RetryInfo {
@@ -182,8 +213,12 @@ export class HttpClient {
   readonly cookie: string | undefined;
   readonly cookieHosts: readonly string[] | undefined;
   readonly defaultHeaders: Record<string, string>;
+  /** The capture block in force, if this plugin uses capture mode. */
+  readonly capture: CaptureConfig | undefined;
 
   readonly #signal: AbortSignal | undefined;
+  readonly #captureStore: CaptureStore | undefined;
+  readonly #testFetchOrigins: readonly string[];
   readonly #fetch: FetchLike;
   readonly #onRetry: ((info: RetryInfo) => void) | undefined;
   readonly #burst: number;
@@ -215,6 +250,18 @@ export class HttpClient {
     this.#burst = Math.max(1, Math.ceil(options.burst ?? this.requestsPerSecond ?? 1));
     this.#tokens = this.#burst;
     this.#lastRefill = Date.now();
+    this.capture = options.capture;
+    this.#captureStore = options.capture
+      ? new CaptureStore(
+          options.capture,
+          options.captureDir ?? env["KIRI_CAPTURE_DIR"] ?? undefined,
+        )
+      : undefined;
+    this.#testFetchOrigins = parseTestFetchOrigins(
+      options.testFetchOrigins !== undefined
+        ? options.testFetchOrigins.join(",")
+        : env[TEST_FETCH_ORIGINS_ENV],
+    );
   }
 
   /** A copy with some options changed (per-site rate limits, extra headers). */
@@ -235,11 +282,34 @@ export class HttpClient {
       ...(this.#signal === undefined ? {} : { signal: this.#signal }),
       fetchImpl: this.#fetch,
       ...(this.#onRetry === undefined ? {} : { onRetry: this.#onRetry }),
+      ...(this.capture === undefined ? {} : { capture: this.capture }),
+      ...(this.#captureStore?.dir === undefined ? {} : { captureDir: this.#captureStore.dir }),
+      testFetchOrigins: this.#testFetchOrigins,
       ...overrides,
     });
   }
 
+  /** True when `url` is on a capture host, i.e. only ever read from captures. */
+  isCaptureUrl(url: string): boolean {
+    return this.capture !== undefined && isCaptureHost(url, this.capture);
+  }
+
+  /**
+   * Text of a page. On a capture host it comes from the capture store
+   * (`NEEDS_CAPTURE` when the page has not been captured); no request is made.
+   */
   async fetchText(url: string, options: RequestOptions = {}): Promise<string> {
+    if (this.#captureStore && this.isCaptureUrl(url)) {
+      this.#throwIfCancelled(combineSignals([this.#signal, options.signal]));
+      const method = (options.method ?? "GET").toUpperCase();
+      if (method !== "GET" || options.body !== undefined) {
+        throw new PluginError(
+          "INTERNAL",
+          `${method} ${url}: capture hosts only serve captured pages (GET without a body)`,
+        );
+      }
+      return this.#captureStore.read(url);
+    }
     const response = await this.fetchWithRetry(url, options);
     try {
       return await response.text();
@@ -283,6 +353,7 @@ export class HttpClient {
    * body has not been consumed; every failure path throws a `PluginError`.
    */
   async fetchWithRetry(url: string, options: RequestOptions = {}): Promise<Response> {
+    this.#assertNetworkAllowed(url);
     const maxAttempts = Math.max(0, options.retries ?? this.retries) + 1;
     const timeoutMs = options.timeoutMs ?? this.timeoutMs;
     let lastError: PluginError | undefined;
@@ -314,11 +385,14 @@ export class HttpClient {
       Object.assign(headers, options.headers ?? {});
 
       const redirectMode = options.redirect ?? "follow";
+      // Follow redirects by hand when a cookie must not leak to another host,
+      // or when capture mode must vet every hop against its allow-list.
       const guardRedirects =
         redirectMode === "follow" &&
-        Boolean(headers["Cookie"]) &&
-        this.cookieHosts !== undefined &&
-        options.cookie === undefined;
+        ((Boolean(headers["Cookie"]) &&
+          this.cookieHosts !== undefined &&
+          options.cookie === undefined) ||
+          this.capture !== undefined);
 
       const init: RequestInit = {
         method: options.method ?? "GET",
@@ -335,6 +409,8 @@ export class HttpClient {
           : await this.#fetch(url, init);
       } catch (cause) {
         this.#throwIfCancelled(cancelSignal);
+        // A refused redirect hop or a bad Location is final, not a blip to retry.
+        if (isPluginError(cause) && !cause.retryable) throw cause;
         const timedOut = timeoutSignal?.aborted === true;
         lastError = timedOut
           ? new PluginError("NETWORK", `Request timed out after ${timeoutMs} ms: ${url}`, {
@@ -407,6 +483,33 @@ export class HttpClient {
     }
 
     throw lastError ?? new PluginError("NETWORK", `Request failed: ${url}`);
+  }
+
+  /**
+   * Capture mode's network allow-list: never a capture host, only
+   * `fetchHosts` (+ test-only loopback origins). A no-op without capture mode.
+   */
+  #assertNetworkAllowed(url: string): void {
+    if (!this.capture) return;
+    const host = hostnameOf(url);
+    if (host === null) {
+      throw new PluginError("INTERNAL", `Capture mode only fetches http(s) URLs, not ${url}`);
+    }
+    if (isCaptureHost(url, this.capture)) {
+      throw new PluginError(
+        "INTERNAL",
+        `${host} is a capture host: its pages are only read from captures (fetchText), never fetched — refused ${url}`,
+      );
+    }
+    const origin = originOf(url);
+    if (origin !== null && this.#testFetchOrigins.includes(origin)) return;
+    if (!(this.capture.fetchHosts ?? []).some((pattern) => hostMatchesPattern(host, pattern))) {
+      throw new PluginError(
+        "INTERNAL",
+        `${host} is not in the plugin's capture.fetchHosts — refused ${url}`,
+        { hint: "If the plugin really needs this host, add it to capture.fetchHosts." },
+      );
+    }
   }
 
   #throwIfCancelled(signal: AbortSignal | undefined = this.#signal): void {
@@ -483,7 +586,15 @@ export class HttpClient {
       const location = response.headers.get("location");
       if (!location || hops === maxRedirects) return response;
       await discardBody(response);
-      currentUrl = new URL(location, currentUrl).href;
+      try {
+        currentUrl = new URL(location, currentUrl).href;
+      } catch (cause) {
+        throw new PluginError("NETWORK", `Malformed redirect Location from ${currentUrl}`, {
+          retryable: false,
+          cause,
+        });
+      }
+      this.#assertNetworkAllowed(currentUrl);
       const nextHeaders = { ...(currentInit.headers as Record<string, string>) };
       if (!this.#canSendCookieTo(currentUrl)) {
         delete nextHeaders["Cookie"];

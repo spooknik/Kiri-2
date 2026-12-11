@@ -18,6 +18,12 @@
  * Spawning is bounded twice over: three plugins per call, and a process-wide
  * semaphore across all callers, because a route any member can POST must not
  * be able to fork the box.
+ *
+ * Capture mode: a capture plugin's `resolve` gets the stored capture of the
+ * page (if any) in a read-only `KIRI_CAPTURE_DIR`. Without one it answers
+ * `NEEDS_CAPTURE`, which becomes `needsCapture: true` — never cached, because
+ * the fix is the user opening the page, and the ingest route evicts the URL
+ * from the cache when that page arrives anyway.
  */
 import { ApiError } from "@/lib/api";
 import type { SessionUser } from "@/lib/auth/types";
@@ -27,8 +33,10 @@ import type { ResolveUrlResponse } from "@/lib/contracts/plugins";
 import { getEnv } from "@/lib/env";
 import { jobTmpRoot } from "@/lib/jobs/tmp";
 import { ensureDir, resolveInside } from "@/lib/content/store";
+import { captureKeyFor, matchCapturePage, type CapturePageKind } from "@/lib/plugins/capture-url";
+import { writeCaptureDir } from "@/lib/plugins/captures";
 import { hostnameOf, needsCookie } from "@/lib/plugins/descriptor";
-import { spawnPlugin } from "@/lib/plugins/process";
+import { needsCaptureDetails, spawnPlugin } from "@/lib/plugins/process";
 import { findPluginsForHost, type LoadedPlugin } from "@/lib/plugins/registry";
 import { bundledSdkVersion, resolveSdkDir } from "@/lib/plugins/sdk-link";
 import { prisma } from "@/lib/prisma";
@@ -56,6 +64,10 @@ export interface ResolvedSource {
   mediaType: MediaType | null;
   coverUrl: string | null;
   needsCookie: boolean;
+  /** Capture mode: the plugin needs this page from the user's browser first. */
+  needsCapture: boolean;
+  captureUrl: string | null;
+  captureKind: CapturePageKind | null;
 }
 
 const UNHANDLED: ResolvedSource = {
@@ -68,6 +80,9 @@ const UNHANDLED: ResolvedSource = {
   mediaType: null,
   coverUrl: null,
   needsCookie: false,
+  needsCapture: false,
+  captureUrl: null,
+  captureKind: null,
 };
 
 interface CacheEntry {
@@ -86,6 +101,22 @@ function cache(): Map<string, CacheEntry> {
 /** Tests and the installer call this; a new plugin changes every answer. */
 export function clearResolveCache(): void {
   cache().clear();
+}
+
+/**
+ * Drop every cached answer whose cache key matches — the capture ingest route
+ * uses it so a page that just arrived is resolved afresh. Returns how many went.
+ */
+export function evictResolveCache(matches: (cacheKey: string) => boolean): number {
+  const store = cache();
+  let evicted = 0;
+  for (const key of [...store.keys()]) {
+    if (matches(key)) {
+      store.delete(key);
+      evicted += 1;
+    }
+  }
+  return evicted;
 }
 
 /**
@@ -215,6 +246,9 @@ export function readResolveResult(plugin: LoadedPlugin, data: unknown): Resolved
     mediaType: asMediaType(record["mediaType"]),
     coverUrl: asString(record["coverUrl"]),
     needsCookie: needsCookie(plugin.descriptor),
+    needsCapture: false,
+    captureUrl: null,
+    captureKind: null,
   };
 }
 
@@ -223,9 +257,18 @@ async function askPlugin(plugin: LoadedPlugin, url: string): Promise<ResolvedSou
 }
 
 async function runResolve(plugin: LoadedPlugin, url: string): Promise<ResolvedSource | null> {
-  const scratch = resolveInside(jobTmpRoot(), `resolve-${randomUUID().slice(0, 8)}`);
+  const runId = `resolve-${randomUUID().slice(0, 8)}`;
+  const scratch = resolveInside(jobTmpRoot(), runId);
   await ensureDir(scratch);
+  // Capture mode: the stored capture of this page, read-only, next to (not
+  // inside) the writable scratch directory.
+  const capture = plugin.descriptor.capture;
+  const captureKey = capture ? captureKeyFor(url, capture) : null;
+  const captureDir = capture ? resolveInside(jobTmpRoot(), `${runId}-captures`) : null;
   try {
+    if (captureDir) {
+      await writeCaptureDir(captureDir, plugin.row.id, captureKey ? [captureKey] : []);
+    }
     const run = await spawnPlugin({
       plugin: {
         id: plugin.row.id,
@@ -237,13 +280,27 @@ async function runResolve(plugin: LoadedPlugin, url: string): Promise<ResolvedSo
       args: [url],
       tmpDir: scratch,
       sdkDir: resolveSdkDir(),
+      ...(captureDir ? { captureDir } : {}),
       env: {
+        ...(captureDir ? { KIRI_CAPTURE_DIR: captureDir } : {}),
         KIRI_PLUGIN_DIR: plugin.dir,
         KIRI_SDK_VERSION: bundledSdkVersion(),
         KIRI_APP_VERSION: process.env["NEXT_PUBLIC_APP_VERSION"] ?? "dev",
       },
       timeouts: { hello: RESOLVE_TIMEOUT_MS, idle: RESOLVE_TIMEOUT_MS, total: RESOLVE_TIMEOUT_MS },
     });
+    if (run.error?.code === "NEEDS_CAPTURE" && capture) {
+      const details = needsCaptureDetails(run.error);
+      return {
+        ...UNHANDLED,
+        pluginId: plugin.row.id,
+        pluginName: plugin.row.name,
+        needsCookie: needsCookie(plugin.descriptor),
+        needsCapture: true,
+        captureUrl: details?.url ?? captureKey,
+        captureKind: details?.kind ?? matchCapturePage(url, capture.pages),
+      };
+    }
     if (run.error && run.error.code !== "UNSUPPORTED_URL") {
       console.warn(
         `[plugins] ${plugin.row.id} resolve failed: ${run.error.code} ${run.error.message}`,
@@ -255,6 +312,7 @@ async function runResolve(plugin: LoadedPlugin, url: string): Promise<ResolvedSo
     return null;
   } finally {
     await removeDirSafe(scratch).catch(() => undefined);
+    if (captureDir) await removeDirSafe(captureDir).catch(() => undefined);
   }
 }
 
@@ -302,10 +360,16 @@ export async function resolveUrl(url: string): Promise<ResolvedSource> {
     if (candidates.length > 0) {
       // The plugin sees the URL as the user gave it, query string included.
       const answers = await askAll(candidates, target);
-      value = answers[0] ?? UNHANDLED;
+      // A real answer wins; "open it in your browser first" is the runner-up.
+      value =
+        answers.find((answer) => answer.handled) ??
+        answers.find((answer) => answer.needsCapture) ??
+        UNHANDLED;
     }
   }
 
+  // Never cache a capture request: the page may arrive any second.
+  if (value.needsCapture) return value;
   const store = cache();
   if (store.size >= CACHE_LIMIT) store.clear();
   store.set(key, { at: Date.now(), value });

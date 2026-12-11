@@ -3,7 +3,7 @@
  *
  * Two places can hold one:
  *   - `Source.cookieEnc` — pasted by a user on one series;
- *   - `PluginCredential` — captured for a whole host by the Cookie Bridge
+ *   - `PluginCredential` — captured for a whole host by the Browser Bridge
  *     extension.
  *
  * Choosing between them is V1's rule, ported verbatim (`rip-queue.ts:496-538`)

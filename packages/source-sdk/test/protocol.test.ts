@@ -10,6 +10,7 @@ import {
   ERROR_CODES,
   EXIT_CODES,
   formatEventLine,
+  MAX_DETAILS_LENGTH,
   MAX_MESSAGE_LENGTH,
   parseEventLine,
   parseEventLines,
@@ -87,6 +88,14 @@ describe("parseEventLine", () => {
         retryable: true,
         hint: "wait",
       },
+      {
+        t: "error",
+        ok: false,
+        code: "NEEDS_CAPTURE",
+        message: "Waiting for a capture",
+        retryable: false,
+        details: { url: "https://www.example.com/series/a/", kind: "series" },
+      },
     ];
     for (const event of events) {
       expect(parseEventLine(formatEventLine(event))).toEqual(event);
@@ -126,6 +135,31 @@ describe("parseEventLine", () => {
     });
   });
 
+  it("keeps error details only when they are a small plain object", () => {
+    const base = '{"t":"error","code":"NEEDS_CAPTURE","message":"x","retryable":false';
+    expect(parseEventLine(`${base},"details":{"url":"u","kind":"chapter"}}`)).toEqual({
+      t: "error",
+      ok: false,
+      code: "NEEDS_CAPTURE",
+      message: "x",
+      retryable: false,
+      details: { url: "u", kind: "chapter" },
+    });
+    expect(parseEventLine(`${base},"details":[1]}`)).not.toHaveProperty("details");
+    expect(parseEventLine(`${base},"details":"text"}`)).not.toHaveProperty("details");
+    expect(parseEventLine(`${base},"details":null}`)).not.toHaveProperty("details");
+
+    const huge = formatEventLine({
+      t: "error",
+      ok: false,
+      code: "INTERNAL",
+      message: "x",
+      retryable: false,
+      details: { blob: "y".repeat(MAX_DETAILS_LENGTH) },
+    });
+    expect(JSON.parse(huge)).not.toHaveProperty("details");
+  });
+
   it("splits a stdout chunk into events and leftovers", () => {
     const text = [
       formatEventLine({ t: "log", level: "info", msg: "one" }).trimEnd(),
@@ -152,6 +186,7 @@ describe("constants", () => {
       "IO",
       "CANCELLED",
       "INTERNAL",
+      "NEEDS_CAPTURE",
     ]);
     expect([...CHAPTER_STATUSES]).toEqual(["pending", "downloading", "completed", "failed"]);
     expect(EXIT_CODES).toEqual({
@@ -163,6 +198,7 @@ describe("constants", () => {
       RATE_LIMITED: 5,
       CANCELLED: 6,
       SDK_INCOMPATIBLE: 7,
+      NEEDS_CAPTURE: 8,
     });
     expect(PROTOCOL_VERSION).toBe(1);
   });

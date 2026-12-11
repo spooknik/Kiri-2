@@ -16,12 +16,13 @@ const PUBLIC_EXACT = new Set([
   "/offline",
   "/api/health",
   "/api/version",
-  // The Kiri Cookie Bridge extension authenticates with its own bearer token,
+  // The Kiri Browser Bridge extension authenticates with its own bearer token,
   // not a session cookie, so the proxy must not 401 it before the route's own
   // check runs. Listed exactly: everything else under /api/plugins (install,
   // resolve, admin actions) stays session-gated.
   "/api/plugins/hosts",
   "/api/plugins/credentials",
+  "/api/plugins/captures",
   // The container CLI signs with an APP_SECRET-derived key instead of a
   // session (src/lib/auth/cli-signature.ts).
   "/api/cli/password-reset",

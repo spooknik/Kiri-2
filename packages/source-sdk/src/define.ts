@@ -23,6 +23,7 @@ import path from "node:path";
 import { format } from "node:util";
 
 import { createBrowserApi, type BrowserApi } from "./browser.js";
+import { parseCaptureConfig, type CaptureConfig } from "./capture.js";
 import { downloadAll, sniffImageType, toManifestImage, type PageRef } from "./download.js";
 import { readEnv, type PluginEnv } from "./env.js";
 import { PluginError } from "./errors.js";
@@ -161,6 +162,8 @@ export interface PluginDescriptor {
   license?: string;
   minKiriVersion?: string;
   settings?: SettingSpec[];
+  /** Capture mode (see `capture.ts`); validated by `definePlugin` before any verb runs. */
+  capture?: CaptureConfig;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -467,13 +470,12 @@ async function runSync(
   for (const chapter of manifest.chapters) emitChapter(chapter);
 
   const wanted = new Set(cli.chapters);
-  let targets = manifest.chapters.filter((chapter) => {
+  const candidates = manifest.chapters.filter((chapter) => {
     if (wanted.size > 0) return wanted.has(chapter.slug);
     if (chapter.missingFromSource === true && chapter.status !== "completed") return false;
     if (chapter.status === "completed") return cli.force === true;
     return true;
   });
-  if (cli.limit !== undefined) targets = targets.slice(0, cli.limit);
 
   if (wanted.size > 0) {
     const missing = [...wanted].filter(
@@ -486,21 +488,62 @@ async function runSync(
 
   let pagesDownloaded = 0;
   const concurrency = ctx.env.concurrency ?? spec.concurrency ?? 4;
+  // `--limit` counts chapters this run actually works on; a chapter whose
+  // page has not been captured yet is skipped and does not use up the budget.
+  const budget = cli.limit ?? Number.POSITIVE_INFINITY;
+  let attempted = 0;
+  let awaitingCapture = 0;
 
-  for (const [position, chapter] of targets.entries()) {
+  // Capture mode lists pages first, so a chapter still waiting for its capture
+  // never gets a `downloading` event; other plugins keep the original order
+  // (progress + `downloading`, then `listPages`).
+  const captureMode = ctx.http.capture !== undefined;
+
+  for (const chapter of candidates) {
+    if (attempted >= budget) break;
     if (ctx.signal.aborted) throw new PluginError("CANCELLED", "Cancelled");
+
+    let pages: readonly PageStub[] | undefined;
+    let listError: unknown;
+    if (captureMode) {
+      try {
+        pages = await spec.listPages(chapter, ctx);
+      } catch (error) {
+        listError = error;
+      }
+      if (listError !== undefined) {
+        const pluginError = PluginError.from(listError);
+        if (pluginError.code === "NEEDS_CAPTURE") {
+          // Not a failure and not a state change: the chapter keeps its
+          // status, no event, no checkpoint, no `--limit` budget used.
+          awaitingCapture += 1;
+          ctx.log.debug(
+            `Chapter "${chapter.slug}" is waiting for a capture: ${pluginError.message}`,
+          );
+          continue;
+        }
+        if (pluginError.code === "CANCELLED") throw pluginError;
+      }
+    }
+
+    attempted += 1;
+    const previousStatus = chapter.status === "downloading" ? "pending" : chapter.status;
     ctx.progress({
       phase: "chapter",
-      current: position + 1,
-      total: targets.length,
+      current: attempted,
+      total: Math.min(budget, candidates.length - awaitingCapture),
       chapterSlug: chapter.slug,
     });
-    chapter.status = "downloading";
-    emitChapter(chapter);
+    // A capture-mode listPages failure goes straight to `failed` below.
+    if (listError === undefined) {
+      chapter.status = "downloading";
+      emitChapter(chapter);
+    }
 
     try {
-      const pages = await spec.listPages(chapter, ctx);
-      if (pages.length === 0) {
+      if (listError !== undefined) throw listError;
+      if (!captureMode) pages = await spec.listPages(chapter, ctx);
+      if (pages === undefined || pages.length === 0) {
         throw new PluginError("PARSE", `No pages found for chapter "${chapter.slug}"`);
       }
       const chapterDir = path.join(outputDir, chapterDirName(chapter.slug));
@@ -539,6 +582,17 @@ async function runSync(
         await writeManifest(outputDir, manifest);
         throw pluginError;
       }
+      if (pluginError.code === "NEEDS_CAPTURE") {
+        // A capture went missing mid-chapter (e.g. in `downloadPage`): the
+        // chapter goes back to its previous status (announced, because
+        // `downloading` was) and gives its `--limit` budget back. Nothing
+        // else changed, so there is nothing to checkpoint.
+        chapter.status = previousStatus;
+        attempted -= 1;
+        awaitingCapture += 1;
+        emitChapter(chapter);
+        continue;
+      }
       chapter.status = "failed";
       chapter.lastError = pluginError.message;
       ctx.log.error(`Chapter "${chapter.slug}" failed: ${pluginError.message}`);
@@ -553,12 +607,16 @@ async function runSync(
     await writeManifest(outputDir, manifest);
   }
 
+  // Final checkpoint (cheap; covers runs where every chapter was skipped).
+  await writeManifest(outputDir, manifest);
   const { completed, failed } = countStatuses(manifest);
   return {
     chaptersTotal: manifest.chapters.length,
     chaptersCompleted: completed,
     chaptersFailed: failed,
     pagesDownloaded,
+    // Only capture plugins report it, so other plugins' result shape is unchanged.
+    ...(ctx.http.capture === undefined ? {} : { chaptersAwaitingCapture: awaitingCapture }),
   };
 }
 
@@ -680,6 +738,13 @@ export async function runPluginCli(
       return finish(EXIT_CODES.SDK_INCOMPATIBLE);
     }
 
+    // Capture mode: an invalid block fails every verb, `hello` included, so
+    // the install-time check already refuses it.
+    const capture: CaptureConfig | undefined =
+      descriptor?.capture === undefined
+        ? undefined
+        : parseCaptureConfig(descriptor.capture, descriptor.hosts ?? []);
+
     if (env.settingsError) logger.warn(env.settingsError);
 
     const cli = parseArgv(argv);
@@ -700,6 +765,12 @@ export async function runPluginCli(
             `retry ${info.attempt}/${info.maxAttempts} in ${info.delayMs} ms — ${info.reason}`,
           ),
         env: source,
+        ...(capture === undefined
+          ? {}
+          : {
+              capture,
+              ...(env.captureDir === undefined ? {} : { captureDir: env.captureDir }),
+            }),
       }),
       browser: createBrowserApi({
         ...(env.cookie === undefined ? {} : { cookie: env.cookie }),
@@ -719,7 +790,9 @@ export async function runPluginCli(
       outputDir: outputDir ?? "",
       verbose: env.verbose,
       env,
-      ...(descriptor === undefined ? {} : { descriptor }),
+      ...(descriptor === undefined
+        ? {}
+        : { descriptor: capture === undefined ? descriptor : { ...descriptor, capture } }),
     };
 
     switch (cli.verb) {

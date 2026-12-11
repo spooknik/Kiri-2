@@ -37,13 +37,16 @@ export type UpdateSourceInput = z.infer<typeof updateSourceSchema>;
 export type SourceCredentialInput = z.infer<typeof sourceCredentialSchema>;
 export type SyncSourceInput = z.infer<typeof syncSourceSchema>;
 
-/** GET /api/series/:id/source — refetches every 3s while a sync/verify job is active. */
+/** GET /api/series/:id/source — refetches every 3s while a sync/verify job or capture sync is pending. */
 export function useSource(seriesId: string): UseQueryResult<SourceView, ApiClientError> {
   return useQuery<SourceView, ApiClientError>({
     queryKey: pluginQueryKeys.source(seriesId),
     queryFn: () => api.get<SourceView>(`/api/series/${seriesId}/source`),
     enabled: Boolean(seriesId),
-    refetchInterval: (query) => (query.state.data?.activeJobId ? SOURCE_ACTIVE_POLL_MS : false),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      return data?.activeJobId || data?.capture?.syncScheduled ? SOURCE_ACTIVE_POLL_MS : false;
+    },
   });
 }
 

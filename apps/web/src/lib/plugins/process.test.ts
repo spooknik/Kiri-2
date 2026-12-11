@@ -12,11 +12,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  boundedDetails,
   buildEnv,
   EXIT_CODES,
   failureFromExitCode,
   helloCheck,
   linesToEvents,
+  MAX_DETAILS_LENGTH,
+  needsCaptureDetails,
   parseEventLine,
   spawnPlugin,
   type PluginRunTarget,
@@ -96,6 +99,76 @@ describe("parseEventLine", () => {
     expect(parseEventLine("[1,2,3]")).toBeNull();
     expect(parseEventLine('{"t":"unknown"}')).toBeNull();
     expect(parseEventLine('{"t":"hello","v":1}')).toBeNull();
+  });
+});
+
+describe("NEEDS_CAPTURE and error details (capture mode)", () => {
+  const line = (details: unknown) =>
+    JSON.stringify({
+      t: "error",
+      ok: false,
+      code: "NEEDS_CAPTURE",
+      message: "Waiting for a capture",
+      retryable: false,
+      hint: "Open it in your browser",
+      details,
+    });
+
+  it("parses NEEDS_CAPTURE with its { url, kind } details", () => {
+    const event = parseEventLine(
+      line({ url: "https://www.mangago.me/read-manga/x/", kind: "series" }),
+    );
+    expect(event).toEqual({
+      t: "error",
+      ok: false,
+      code: "NEEDS_CAPTURE",
+      message: "Waiting for a capture",
+      retryable: false,
+      hint: "Open it in your browser",
+      details: { url: "https://www.mangago.me/read-manga/x/", kind: "series" },
+    });
+  });
+
+  it("drops details that are not a plain object, or whose JSON is over 4096 characters", () => {
+    for (const details of ["x", 1, null, ["a"], true]) {
+      expect(parseEventLine(line(details))).not.toHaveProperty("details");
+    }
+    const big = { url: "x".repeat(MAX_DETAILS_LENGTH) };
+    expect(parseEventLine(line(big))).not.toHaveProperty("details");
+    const fits = { url: "x".repeat(MAX_DETAILS_LENGTH - 20) };
+    expect(JSON.stringify(fits).length).toBeLessThanOrEqual(MAX_DETAILS_LENGTH);
+    expect(parseEventLine(line(fits))).toHaveProperty("details", fits);
+    expect(boundedDetails({})).toEqual({});
+  });
+
+  it("maps exit 8 to NEEDS_CAPTURE, not retryable", () => {
+    expect(EXIT_CODES.NEEDS_CAPTURE).toBe(8);
+    expect(failureFromExitCode(8, null)).toMatchObject({
+      code: "NEEDS_CAPTURE",
+      retryable: false,
+    });
+  });
+
+  it("reads usable { url, kind } details and nothing else", () => {
+    const ok = {
+      code: "NEEDS_CAPTURE" as const,
+      details: { url: "https://a.example/x/", kind: "chapter" },
+    };
+    expect(needsCaptureDetails(ok)).toEqual({ url: "https://a.example/x/", kind: "chapter" });
+    expect(needsCaptureDetails({ ...ok, code: "INTERNAL" })).toBeNull();
+    expect(needsCaptureDetails({ code: "NEEDS_CAPTURE" })).toBeNull();
+    expect(
+      needsCaptureDetails({
+        code: "NEEDS_CAPTURE",
+        details: { url: "javascript:x", kind: "series" },
+      }),
+    ).toBeNull();
+    expect(
+      needsCaptureDetails({
+        code: "NEEDS_CAPTURE",
+        details: { url: "https://a.example/", kind: "page" },
+      }),
+    ).toBeNull();
   });
 });
 
@@ -186,6 +259,25 @@ describe("buildEnv", () => {
     );
     expect(env["APP_SECRET"]).toBeUndefined();
     expect(env["KIRI_COOKIE"]).toBe("cf_clearance=abc");
+  });
+
+  it("passes KIRI_CAPTURE_DIR, and only the documented KIRI_* names", () => {
+    const env = buildEnv(
+      { KIRI_CAPTURE_DIR: "/tmp/run/captures", KIRI_SOMETHING_ELSE: "x", FOO: "bar" },
+      "/tmp/run",
+      source,
+    );
+    expect(env["KIRI_CAPTURE_DIR"]).toBe("/tmp/run/captures");
+    expect(env["KIRI_SOMETHING_ELSE"]).toBeUndefined();
+    expect(env["FOO"]).toBeUndefined();
+  });
+
+  it("never forwards KIRI_TEST_FETCH_ORIGINS, from the host or from a caller", () => {
+    const env = buildEnv({ KIRI_TEST_FETCH_ORIGINS: "http://127.0.0.1:1234" }, "/tmp/run", {
+      ...source,
+      KIRI_TEST_FETCH_ORIGINS: "http://127.0.0.1:5678",
+    });
+    expect(env["KIRI_TEST_FETCH_ORIGINS"]).toBeUndefined();
   });
 
   it("points every temp variable at the run's own directory", () => {
@@ -281,6 +373,24 @@ describe("spawnPlugin", () => {
       code: "NEEDS_CREDENTIAL",
       message: "cookie please",
       hint: "paste one",
+    });
+  });
+
+  it("carries NEEDS_CAPTURE details from the error event into the failure", async () => {
+    const plugin = fixture(
+      "capture-plugin",
+      `${HELLO.replace("PLUGIN", '"capture-plugin"')}
+       process.stdout.write(JSON.stringify({t:"error",ok:false,code:"NEEDS_CAPTURE",message:"waiting",retryable:false,details:{url:"https://www.mangago.me/read-manga/x/",kind:"series"}})+"\\n");
+       process.exit(8);`,
+    );
+
+    const run = await spawnPlugin({ ...runOptions(plugin), verb: "sync" });
+
+    expect(run.exitCode).toBe(8);
+    expect(run.error).toMatchObject({
+      code: "NEEDS_CAPTURE",
+      retryable: false,
+      details: { url: "https://www.mangago.me/read-manga/x/", kind: "series" },
     });
   });
 

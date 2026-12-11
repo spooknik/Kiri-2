@@ -5,7 +5,12 @@
  * {@link definePlugin}, turned into one `error` event and mapped to an exit
  * code. Unknown errors degrade to `INTERNAL` so a crash is never silent.
  */
-import { EXIT_CODES, type ErrorCode, type ErrorEvent } from "./protocol.js";
+import {
+  EXIT_CODES,
+  type ErrorCode,
+  type ErrorEvent,
+  type NeedsCaptureDetails,
+} from "./protocol.js";
 
 /**
  * Whether the host may retry the same job later without user intervention.
@@ -22,6 +27,7 @@ const DEFAULT_RETRYABLE: Record<ErrorCode, boolean> = {
   IO: true,
   CANCELLED: false,
   INTERNAL: false,
+  NEEDS_CAPTURE: false,
 };
 
 /** Exit code per error code (see the ABI table in `docs/PLUGINS.md`). */
@@ -36,6 +42,7 @@ const EXIT_CODE_BY_ERROR: Record<ErrorCode, number> = {
   PARSE: EXIT_CODES.INTERNAL,
   IO: EXIT_CODES.INTERNAL,
   INTERNAL: EXIT_CODES.INTERNAL,
+  NEEDS_CAPTURE: EXIT_CODES.NEEDS_CAPTURE,
 };
 
 export interface PluginErrorOptions {
@@ -43,6 +50,11 @@ export interface PluginErrorOptions {
   retryable?: boolean;
   /** One actionable sentence shown to the user (“paste a cf_clearance cookie”). */
   hint?: string;
+  /**
+   * Machine-readable context sent as `error.details` (a flat JSON object).
+   * `NEEDS_CAPTURE` carries `{ url, kind }`; other codes rarely need one.
+   */
+  details?: Record<string, unknown>;
   cause?: unknown;
 }
 
@@ -50,6 +62,7 @@ export class PluginError extends Error {
   readonly code: ErrorCode;
   readonly retryable: boolean;
   readonly hint?: string;
+  readonly details?: Record<string, unknown>;
 
   constructor(code: ErrorCode, message: string, options: PluginErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -57,6 +70,7 @@ export class PluginError extends Error {
     this.code = code;
     this.retryable = options.retryable ?? DEFAULT_RETRYABLE[code];
     if (options.hint !== undefined) this.hint = options.hint;
+    if (options.details !== undefined) this.details = options.details;
   }
 
   /** Wire form of this error. */
@@ -68,6 +82,7 @@ export class PluginError extends Error {
       message: this.message,
       retryable: this.retryable,
       ...(this.hint === undefined ? {} : { hint: this.hint }),
+      ...(this.details === undefined ? {} : { details: this.details }),
     };
   }
 
@@ -175,3 +190,22 @@ export const ioError = make("IO", "Filesystem error");
 export const cancelled = make("CANCELLED", "Cancelled");
 /** Bug in the plugin or the SDK. */
 export const internalError = make("INTERNAL", "Internal plugin error");
+
+/**
+ * A page on a capture host has not been captured yet. `ctx.http` throws this
+ * for you; plugins rarely construct it themselves.
+ */
+export function needsCapture(
+  details: NeedsCaptureDetails,
+  message = `Waiting for a capture of ${details.url}`,
+  options: Omit<PluginErrorOptions, "details"> = {},
+): PluginError {
+  return new PluginError("NEEDS_CAPTURE", message, {
+    hint:
+      details.kind === "series"
+        ? "Open the series page in your browser with the Kiri extension installed; Kiri syncs once the page arrives."
+        : "Open this chapter in your browser with the Kiri extension installed; Kiri downloads it once the page arrives.",
+    ...options,
+    details: { url: details.url, kind: details.kind },
+  });
+}

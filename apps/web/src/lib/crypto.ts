@@ -64,6 +64,14 @@ function toBuffer(value: Uint8Array | Buffer): Buffer {
 
 /** Encrypt with the current APP_SECRET. Throws only if the env is unusable. */
 export function encryptSecret(plain: string): Buffer {
+  return encryptBytes(Buffer.from(plain, "utf8"));
+}
+
+/**
+ * {@link encryptSecret} for binary payloads (a gzipped captured page): the
+ * same envelope, so the same keys and rotation rules apply.
+ */
+export function encryptBytes(plain: Uint8Array | Buffer): Buffer {
   const secret = getEnv().APP_SECRET;
   const salt = randomBytes(SALT_LENGTH);
   const iv = randomBytes(IV_LENGTH);
@@ -71,7 +79,7 @@ export function encryptSecret(plain: string): Buffer {
 
   const cipher = createCipheriv("aes-256-gcm", deriveKey(secret, salt), iv);
   cipher.setAAD(header);
-  const ciphertext = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const ciphertext = Buffer.concat([cipher.update(toBuffer(plain)), cipher.final()]);
 
   return Buffer.concat([header, cipher.getAuthTag(), ciphertext]);
 }
@@ -84,6 +92,12 @@ function candidateSecrets(): string[] {
 
 /** Decrypt an envelope, or null when it cannot be read with the known keys. */
 export function decryptSecret(envelope: Uint8Array | Buffer): string | null {
+  const plain = decryptBytes(envelope);
+  return plain === null ? null : plain.toString("utf8");
+}
+
+/** {@link decryptSecret} for binary payloads; null when it cannot be read. */
+export function decryptBytes(envelope: Uint8Array | Buffer): Buffer | null {
   try {
     const buf = toBuffer(envelope);
     if (buf.length < HEADER_LENGTH) return null;
@@ -104,7 +118,7 @@ export function decryptSecret(envelope: Uint8Array | Buffer): string | null {
     const decipher = createDecipheriv("aes-256-gcm", deriveKey(secret, salt), iv);
     decipher.setAAD(buf.subarray(0, TAG_OFFSET));
     decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   } catch {
     return null;
   }

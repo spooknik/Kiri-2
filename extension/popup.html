@@ -24,10 +24,20 @@
         border-radius: 10px;
         margin-bottom: 0.8rem;
       }
+      .current-tab .text {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+        min-width: 0;
+      }
       .current-tab .label {
         font-size: 0.78rem;
         color: var(--muted-strong);
         word-break: break-all;
+      }
+      .current-tab .sub {
+        font-size: 0.72rem;
+        color: var(--muted);
       }
       button.small {
         padding: 0.4rem 0.7rem;
@@ -68,6 +78,27 @@
         font-size: 0.72rem;
         color: var(--muted);
       }
+      .host-meta.ok {
+        color: var(--success);
+      }
+      .host-meta.err {
+        color: var(--danger);
+      }
+      .host-row label.toggle {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        margin: 0;
+        font-size: 0.76rem;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .toggle input {
+        width: auto;
+        margin: 0;
+        accent-color: var(--primary);
+        box-shadow: none;
+      }
       .dot {
         width: 7px;
         height: 7px;
@@ -82,9 +113,14 @@
         font-size: 0.8rem;
         color: var(--muted);
       }
+      .footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 0.8rem;
+      }
       .options-link {
         display: inline-block;
-        margin-top: 0.8rem;
         font-size: 0.78rem;
         color: var(--primary);
         cursor: pointer;
@@ -114,21 +150,29 @@
       </span>
       <div>
         <div class="brand-title">Kiri</div>
-        <div class="brand-sub">Cookie Bridge</div>
+        <div class="brand-sub">Browser Bridge</div>
       </div>
     </div>
 
     <div id="status" class="status"></div>
 
     <div class="current-tab">
-      <span class="label">This tab: <span id="currentHost"></span></span>
-      <button id="captureCurrent" class="small" disabled>Capture now</button>
+      <span class="text">
+        <span class="label">This tab: <span id="currentHost"></span></span>
+        <span id="currentSub" class="sub"></span>
+      </span>
+      <button id="currentAction" class="small" disabled>Send cookies</button>
     </div>
 
     <p class="hosts-title">Sites your plugins need</p>
     <div id="hostsList" class="hosts-list"></div>
 
-    <a id="openOptions" class="options-link">Options</a>
+    <div class="footer">
+      <a id="openOptions" class="options-link">Options</a>
+      <button id="refresh" class="small secondary" title="Ask Kiri for its site list again">
+        Refresh sites
+      </button>
+    </div>
 
     <script type="module" src="popup.js"></script>
   </body>

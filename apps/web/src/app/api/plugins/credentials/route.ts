@@ -1,5 +1,5 @@
 /**
- * POST /api/plugins/credentials — cookie ingest from the Kiri Cookie Bridge.
+ * POST /api/plugins/credentials — cookie ingest from the Kiri Browser Bridge.
  *
  * The extension posts `{ host, cookie, userAgent }` whenever it sees a fresh
  * cookie on a host Kiri asked about. The host decides which plugin owns it; an

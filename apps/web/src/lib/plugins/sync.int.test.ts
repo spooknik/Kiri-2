@@ -487,7 +487,7 @@ describe("NEEDS_CREDENTIAL", () => {
       where: { type: "NEEDS_CREDENTIAL", userId: owner.id },
     });
     expect(notification.dedupeKey).toBe(`needs-credential:${seriesId}`);
-    expect(notification.message).toContain("Cookie Bridge");
+    expect(notification.message).toContain("Browser Bridge");
   });
 
   it("stores a pasted cookie without ever handing it back", async () => {

@@ -7,6 +7,7 @@ import {
   ioError,
   isPluginError,
   isRetryableByDefault,
+  needsCapture,
   needsCredential,
   networkError,
   notFound,
@@ -30,6 +31,7 @@ describe("toExitCode", () => {
     expect(toExitCode("PARSE")).toBe(1);
     expect(toExitCode("IO")).toBe(1);
     expect(toExitCode("INTERNAL")).toBe(1);
+    expect(toExitCode("NEEDS_CAPTURE")).toBe(8);
   });
 
   it("covers every code in the closed set", () => {
@@ -84,6 +86,21 @@ describe("PluginError", () => {
     expect(isPluginError(foreign)).toBe(true);
     expect(isPluginError(new Error("no"))).toBe(false);
     expect(isPluginError(null)).toBe(false);
+  });
+
+  it("carries details into the wire event", () => {
+    const error = needsCapture({ url: "https://www.example.com/c/1/", kind: "chapter" });
+    expect(error.code).toBe("NEEDS_CAPTURE");
+    expect(error.retryable).toBe(false);
+    expect(error.exitCode).toBe(8);
+    expect(error.toEvent()).toMatchObject({
+      t: "error",
+      code: "NEEDS_CAPTURE",
+      retryable: false,
+      details: { url: "https://www.example.com/c/1/", kind: "chapter" },
+    });
+    expect(error.toEvent().hint).toMatch(/browser/);
+    expect(new PluginError("PARSE", "x").toEvent()).not.toHaveProperty("details");
   });
 
   it("keeps the original error as `cause`", () => {

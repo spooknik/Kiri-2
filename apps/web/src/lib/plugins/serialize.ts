@@ -12,8 +12,10 @@ import {
   type AutoSyncMode,
   type PluginCapability,
   type PluginView,
+  type SourceCaptureView,
   type SourceView,
 } from "@/lib/contracts/plugins";
+import { readCaptureConfig } from "@/lib/plugins/capture-url";
 
 /** `Plugin.capabilities` is `String[]` in the schema; keep only known values. */
 export function toCapabilities(values: readonly string[]): PluginCapability[] {
@@ -46,6 +48,7 @@ export function toPluginView(row: Plugin, counts: PluginCounts): PluginView {
     updatedAt: row.updatedAt.toISOString(),
     sourceCount: counts.sourceCount,
     hasCredential: counts.hasCredential,
+    capture: readCaptureConfig(row.captureConfig) !== null,
   };
 }
 
@@ -112,6 +115,8 @@ export interface SourceViewInput {
   activeJobId: string | null;
   globalIntervalMinutes: number;
   globalAutoSyncEnabled: boolean;
+  /** Capture-mode state, computed by the source service (null for other plugins). */
+  capture?: SourceCaptureView | null;
 }
 
 /** A series with no `Source` row still has a (blank) view; the UI needs one. */
@@ -135,6 +140,7 @@ export function toSourceView(input: SourceViewInput): SourceView {
       effectiveIntervalMinutes: null,
       activeJobId: null,
       settings: {},
+      capture: null,
     };
   }
 
@@ -147,6 +153,7 @@ export function toSourceView(input: SourceViewInput): SourceView {
           name: source.plugin.name,
           status: source.plugin.status,
           needsCookie: source.plugin.capabilities.includes("cookie"),
+          capture: readCaptureConfig(source.plugin.captureConfig) !== null,
         }
       : null,
     v1Site,
@@ -168,5 +175,6 @@ export function toSourceView(input: SourceViewInput): SourceView {
     ),
     activeJobId: input.activeJobId,
     settings,
+    capture: input.capture ?? null,
   };
 }

@@ -35,6 +35,9 @@ const UNHANDLED: ResolveUrlResponse = {
   mediaType: null,
   coverUrl: null,
   needsCookie: false,
+  needsCapture: false,
+  captureUrl: null,
+  captureKind: null,
   existingSeriesId: null,
 };
 

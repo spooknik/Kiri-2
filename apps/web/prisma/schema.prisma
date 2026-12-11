@@ -542,13 +542,16 @@ model Plugin {
   // git URL + commit sha | zip file name | "dropin"
   installSource  String?      @map("install_source")
   descriptorHash String       @map("descriptor_hash")
+  // The descriptor's validated `capture` block (capture mode), else NULL.
+  captureConfig  Json?        @map("capture_config")
   status         PluginStatus @default(ENABLED)
   lastError      String?      @map("last_error")
   installedAt    DateTime     @default(now()) @map("installed_at")
   updatedAt      DateTime     @updatedAt @map("updated_at")
 
-  sources     Source[]
-  credentials PluginCredential[]
+  sources       Source[]
+  credentials   PluginCredential[]
+  capturedPages CapturedPage[]
 
   @@index([status], map: "plugin_status_idx")
   @@index([hosts], map: "plugin_hosts_gin_idx", type: Gin)
@@ -569,6 +572,36 @@ model PluginCredential {
   @@unique([pluginId, host], map: "plugin_credential_plugin_host_key")
   @@index([host], map: "plugin_credential_host_idx")
   @@map("plugin_credential")
+}
+
+// A page the user opened in their own browser, forwarded by the Browser Bridge
+// extension for a capture-mode plugin (docs/CAPTURE-MODE.md). Shared per
+// plugin, not per user; looked up by (pluginId, url) where url is the
+// normalised capture key.
+model CapturedPage {
+  id         String   @id @default(uuid())
+  pluginId   String   @map("plugin_id")
+  // Normalised with the plugin's capture.normalize rules.
+  url        String
+  // "series" | "chapter" (the capture.pages rule it matched).
+  kind       String
+  // gzip(html), then the AES-256-GCM envelope `cookieEnc` uses.
+  htmlEnc    Bytes    @map("html_enc")
+  // sha256 of the HTML (UTF-8), hex; an identical re-send is not rewritten.
+  sha256     String
+  // UTF-8 size of the HTML before compression (the per-plugin cap counts this).
+  bytes      Int
+  // When the browser captured it (client clock, clamped to the server's).
+  capturedAt DateTime @map("captured_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  // Moves only when the content changes; syncs compare it with their snapshot.
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  plugin Plugin @relation(fields: [pluginId], references: [id], onDelete: Cascade)
+
+  @@unique([pluginId, url], map: "captured_page_plugin_url_key")
+  @@index([kind, updatedAt], map: "captured_page_retention_idx")
+  @@map("captured_page")
 }
 
 // ---------------------------------------------------------------------------

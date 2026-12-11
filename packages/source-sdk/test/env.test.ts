@@ -20,6 +20,7 @@ describe("readEnv", () => {
       KIRI_CONCURRENCY: "8",
       KIRI_SETTINGS: '{"language":"en"}',
       PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: "/usr/bin/chromium",
+      KIRI_CAPTURE_DIR: "/tmp/kiri-captures-1",
     });
     expect(env).toMatchObject({
       cookie: "cf_clearance=abc",
@@ -32,6 +33,7 @@ describe("readEnv", () => {
       concurrency: 8,
       settings: { language: "en" },
       chromiumExecutablePath: "/usr/bin/chromium",
+      captureDir: "/tmp/kiri-captures-1",
     });
   });
 

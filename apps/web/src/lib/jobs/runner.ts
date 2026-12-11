@@ -326,10 +326,33 @@ function handlerOptions(kind: JobKind): JobHandlerOptions {
 async function claimNextJob(): Promise<JobRecord | null> {
   const s = state();
   for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt += 1) {
+    // Never start a second SOURCE_SYNC/SOURCE_VERIFY for a source that already
+    // has one RUNNING (e.g. a capture-mode follow-up queued near the end of
+    // the previous run): wait for the active job to finish and re-trigger.
+    const runningSources = await prisma.job.findMany({
+      where: {
+        status: "RUNNING",
+        sourceId: { not: null },
+        kind: { in: ["SOURCE_SYNC", "SOURCE_VERIFY"] },
+      },
+      select: { sourceId: true },
+    });
+    const busySourceIds = runningSources
+      .map((row) => row.sourceId)
+      .filter((id): id is string => id !== null);
+
     const candidate = await prisma.job.findFirst({
       where: {
         status: "QUEUED",
         ...(s.active.size > 0 ? { id: { notIn: [...s.active.keys()] } } : {}),
+        ...(busySourceIds.length > 0
+          ? {
+              NOT: {
+                kind: { in: ["SOURCE_SYNC", "SOURCE_VERIFY"] },
+                sourceId: { in: busySourceIds },
+              },
+            }
+          : {}),
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: { id: true },

@@ -31,6 +31,7 @@ export * from "./errors.js";
 export * from "./env.js";
 export * from "./semver.js";
 export * from "./http.js";
+export * from "./capture.js";
 export * from "./download.js";
 export * from "./manifest.js";
 export * from "./browser.js";

@@ -39,10 +39,11 @@ export default definePlugin({
 | `download.ts` | `downloadImage` / `downloadAll` — temp+rename, sha256, format sniffing, dimensions        |
 | `manifest.ts` | manifest v2 read/merge/write (atomic) and the path helpers                                |
 | `browser.ts`  | `withBrowser` / `withPage` / `pageHtml` — plain headless Chromium (optional `playwright`) |
-| `errors.ts`   | `PluginError` + the closed error-code set                                                 |
+| `capture.ts`  | capture mode: `capture` block validation, `normalizeCaptureUrl`, the capture store        |
+| `errors.ts`   | `PluginError` + the closed error-code set (incl. `NEEDS_CAPTURE`, exit 8)                 |
 | `protocol.ts` | the JSON-lines event types, `emit`, `parseEventLine`                                      |
 | `env.ts`      | typed reader for the `KIRI_*` environment                                                 |
-| `testing.ts`  | `@kiri/source-sdk/testing`: fixture server, plugin runner, tmp dirs                       |
+| `testing.ts`  | `@kiri/source-sdk/testing`: fixture server, plugin runner, `withCaptures`, tmp dirs       |
 
 Zero runtime dependencies. `playwright` is an optional peer dependency, loaded
 only if a plugin uses the browser helper.
@@ -51,7 +52,10 @@ only if a plugin uses the browser helper.
 User-Agent pass-through and a plain headless browser. It deliberately contains
 no TLS-fingerprint spoofing, no stealth patches and no challenge solving; a
 Cloudflare interstitial is _detected_ and reported as `NEEDS_CREDENTIAL` so the
-user can supply a cookie.
+user can supply a cookie. For sites that only let people's browsers through,
+**capture mode** reads the pages the user opened in their own browser
+(forwarded by the Kiri extension) instead of fetching them — see
+"Capture mode" in `docs/PLUGINS.md`.
 
 Full authoring guide: [`docs/PLUGINS.md`](../../docs/PLUGINS.md).
 Working example: [`packages/source-template`](../source-template).

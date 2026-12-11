@@ -82,11 +82,14 @@ export function PluginCard({ plugin }: PluginCardProps) {
         </div>
       </div>
 
-      {plugin.capabilities.length > 0 ? (
+      {plugin.capabilities.length > 0 || plugin.capture ? (
         <div className="flex flex-wrap gap-1.5">
           {plugin.capabilities.map((capability) => (
             <PluginCapabilityBadge key={capability} capability={capability} />
           ))}
+          {plugin.capture && !plugin.capabilities.includes("capture") ? (
+            <PluginCapabilityBadge capability="capture" />
+          ) : null}
         </div>
       ) : null}
 
@@ -105,6 +108,11 @@ export function PluginCard({ plugin }: PluginCardProps) {
         <span>Installed {formatRelativeTime(plugin.installedAt)}</span>
         <span>Updated {formatRelativeTime(plugin.updatedAt)}</span>
         {plugin.hasCredential ? <span>Has extension credential</span> : null}
+        {plugin.capture || plugin.capabilities.includes("capture") ? (
+          <a href="#extension-setup" className="text-primary hover:underline">
+            Browser Bridge setup
+          </a>
+        ) : null}
         {plugin.homepage && /^https?:\/\//i.test(plugin.homepage) ? (
           <a
             href={plugin.homepage}

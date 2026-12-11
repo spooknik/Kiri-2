@@ -1,0 +1,24 @@
+{
+  "id": "capture-test",
+  "name": "Capture Test",
+  "version": "1.0.0",
+  "sdk": "^2.0.0-alpha.0",
+  "entry": "./src/index.mjs",
+  "hosts": ["www.capture.test", "capture.test"],
+  "capabilities": ["network", "capture"],
+  "capture": {
+    "hosts": ["www.capture.test", "capture.test"],
+    "pages": [
+      { "kind": "series", "pattern": "^/series/[^/?]+/?(?:\\?.*)?$" },
+      { "kind": "chapter", "pattern": "^/series/[^/?]+/[^/?]+/(?:p-\\d+/?)?(?:\\?.*)?$" }
+    ],
+    "normalize": {
+      "canonicalHost": "www.capture.test",
+      "stripTrailingSegment": "/p-\\d+/?$",
+      "trailingSlash": "add",
+      "stripQuery": true
+    },
+    "fetchHosts": []
+  },
+  "mediaTypes": ["MANGA"]
+}

@@ -14,6 +14,8 @@
  * | `KIRI_VERBOSE` | `1` mirrors events to stderr and enables debug logs |
  * | `KIRI_CONCURRENCY` | Page download concurrency (default 4) |
  * | `KIRI_SETTINGS` | JSON object of the source's configured settings |
+ * | `KIRI_CAPTURE_DIR` | Captured pages for a capture plugin (`index.json` + `.html`) |
+ * | `KIRI_TEST_FETCH_ORIGINS` | Tests only: loopback origins a capture plugin may reach (read by `HttpClient`) |
  * | `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | Chromium for the browser helper |
  */
 
@@ -40,6 +42,8 @@ export interface PluginEnv {
   settingsError?: string;
   chromiumExecutablePath?: string;
   tmpDir?: string;
+  /** `KIRI_CAPTURE_DIR`: pages the user captured in their browser (capture mode). */
+  captureDir?: string;
 }
 
 type EnvSource = Record<string, string | undefined>;
@@ -114,6 +118,8 @@ export function readEnv(source: EnvSource = process.env): PluginEnv {
   if (chromium !== undefined) env.chromiumExecutablePath = chromium;
   const tmpDir = text(source, "TMPDIR") ?? text(source, "TEMP") ?? text(source, "TMP");
   if (tmpDir !== undefined) env.tmpDir = tmpDir;
+  const captureDir = text(source, "KIRI_CAPTURE_DIR");
+  if (captureDir !== undefined) env.captureDir = captureDir;
   if (error !== undefined) env.settingsError = error;
   return env;
 }

@@ -39,6 +39,9 @@ import {
 
 export const PROTOCOL_VERSION = 1;
 
+/** Longest serialised `error.details`; a larger object is dropped, not truncated. */
+export const MAX_DETAILS_LENGTH = 4096;
+
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
@@ -53,6 +56,7 @@ export const ERROR_CODES = [
   "IO",
   "CANCELLED",
   "INTERNAL",
+  "NEEDS_CAPTURE",
 ] as const;
 export type PluginErrorCode = (typeof ERROR_CODES)[number];
 
@@ -66,6 +70,8 @@ export const EXIT_CODES = {
   RATE_LIMITED: 5,
   CANCELLED: 6,
   SDK_INCOMPATIBLE: 7,
+  /** A page on a capture host has not been captured yet (capture mode). */
+  NEEDS_CAPTURE: 8,
 } as const;
 
 /** Codes the scheduler may retry on its own. */
@@ -111,6 +117,18 @@ export interface ErrorEvent {
   message: string;
   retryable: boolean;
   hint?: string;
+  /**
+   * Optional machine-readable context: a plain JSON object whose shape is
+   * fixed per code. Only `NEEDS_CAPTURE` uses it ({@link NeedsCaptureDetails}).
+   */
+  details?: Record<string, unknown>;
+}
+
+/** `details` of a `NEEDS_CAPTURE` error: the page the user has to open. */
+export interface NeedsCaptureDetails {
+  /** Already normalised with the plugin's `capture.normalize`. */
+  url: string;
+  kind: "series" | "chapter";
 }
 
 export type PluginEvent =
@@ -122,6 +140,39 @@ export interface PluginFailure {
   message: string;
   retryable: boolean;
   hint?: string;
+  details?: Record<string, unknown>;
+}
+
+/** `details` if it is a plain object whose JSON fits {@link MAX_DETAILS_LENGTH}. */
+export function boundedDetails(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+  if (json === undefined || !json.startsWith("{") || json.length > MAX_DETAILS_LENGTH) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
+/** The `{ url, kind }` of a `NEEDS_CAPTURE` failure, when it carries a usable one. */
+export function needsCaptureDetails(
+  failure: Pick<PluginFailure, "code" | "details"> | null | undefined,
+): NeedsCaptureDetails | null {
+  if (!failure || failure.code !== "NEEDS_CAPTURE" || !failure.details) return null;
+  const { url, kind } = failure.details;
+  if (typeof url !== "string" || url === "" || url.length > 2048) return null;
+  if (kind !== "series" && kind !== "chapter") return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  } catch {
+    return null;
+  }
+  return { url, kind };
 }
 
 function isErrorCode(value: unknown): value is PluginErrorCode {
@@ -219,6 +270,7 @@ export function parseEventLine(line: string): PluginEvent | null {
     case "error": {
       const code = record["code"];
       const hint = asString(record["hint"]);
+      const details = boundedDetails(record["details"]);
       return {
         t: "error",
         ok: false,
@@ -226,6 +278,7 @@ export function parseEventLine(line: string): PluginEvent | null {
         message: asString(record["message"]) ?? "The plugin failed",
         retryable: record["retryable"] === true,
         ...(hint === undefined ? {} : { hint }),
+        ...(details === undefined ? {} : { details }),
       };
     }
     default:
@@ -295,6 +348,12 @@ export function failureFromExitCode(
         message: "The plugin needs a different @kiri/source-sdk version than this Kiri ships",
         retryable: false,
       };
+    case EXIT_CODES.NEEDS_CAPTURE:
+      return {
+        code: "NEEDS_CAPTURE",
+        message: "The plugin is waiting for a page to be captured in your browser",
+        retryable: false,
+      };
     default:
       return { code: "INTERNAL", message: `The plugin exited with code ${code}`, retryable: false };
   }
@@ -333,11 +392,32 @@ export const ENV_DENYLIST: readonly string[] = [
   "APP_SECRET",
   "APP_SECRET_PREVIOUS",
   "NODE_OPTIONS",
+  // Test-only escape from a capture plugin's network allow-list (the SDK's
+  // `fetchHosts`). Kiri itself never sets it, and must never pass it on.
+  "KIRI_TEST_FETCH_ORIGINS",
+];
+
+/**
+ * The `KIRI_*` variables a caller may set for the child — the ABI table in
+ * `docs/PLUGINS.md` §3. Anything else in `extra` is dropped.
+ */
+export const PLUGIN_ENV_NAMES: readonly string[] = [
+  "KIRI_COOKIE",
+  "KIRI_USER_AGENT",
+  "KIRI_OUTPUT_DIR",
+  "KIRI_PLUGIN_DIR",
+  "KIRI_SDK_VERSION",
+  "KIRI_APP_VERSION",
+  "KIRI_VERBOSE",
+  "KIRI_CONCURRENCY",
+  "KIRI_SETTINGS",
+  "KIRI_CAPTURE_DIR",
 ];
 
 /**
  * Build the child environment: allowlist, then temp redirected at the run's
- * own scratch directory, then the caller's `KIRI_*` values.
+ * own scratch directory, then the caller's `KIRI_*` values (only the names in
+ * {@link PLUGIN_ENV_NAMES}).
  */
 export function buildEnv(
   extra: Readonly<Record<string, string | undefined>>,
@@ -362,9 +442,11 @@ export function buildEnv(
   env["TEMP"] = scratch;
   env["TMP"] = scratch;
 
+  const allowedExtra = new Set(PLUGIN_ENV_NAMES);
   for (const [name, value] of Object.entries(extra)) {
     if (value === undefined) continue;
     if (denied.has(name.toLowerCase())) continue;
+    if (!allowedExtra.has(name)) continue;
     env[name] = value;
   }
   return env;
@@ -410,6 +492,11 @@ export interface SpawnPluginOptions {
   tmpDir: string;
   /** Linked SDK directory, allowed for reading by the sandbox. */
   sdkDir: string;
+  /**
+   * Capture mode: this run's `KIRI_CAPTURE_DIR`, allowed for **reading only**.
+   * Pass it in `env` as well; this only widens the sandbox.
+   */
+  captureDir?: string | null;
   timeouts?: { hello?: number; idle?: number; total?: number };
   sandbox?: SandboxMode;
   onEvent?: (event: PluginEvent) => void;
@@ -663,6 +750,7 @@ export async function spawnPlugin(options: SpawnPluginOptions): Promise<SpawnPlu
       sdkDir: options.sdkDir,
       outputDir: options.outputDir ?? null,
       tmpDir: options.tmpDir,
+      captureDir: options.captureDir ?? null,
     },
     mode,
   );
@@ -691,6 +779,9 @@ export async function spawnPlugin(options: SpawnPluginOptions): Promise<SpawnPlu
         message: outcome.errorEvent.message,
         retryable: outcome.errorEvent.retryable,
         ...(outcome.errorEvent.hint === undefined ? {} : { hint: outcome.errorEvent.hint }),
+        ...(outcome.errorEvent.details === undefined
+          ? {}
+          : { details: outcome.errorEvent.details }),
       }
     : outcome.killedBy !== null
       ? killFailure(outcome.killedBy)

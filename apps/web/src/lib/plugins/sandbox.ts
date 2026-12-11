@@ -41,6 +41,12 @@ export interface SandboxPaths {
   outputDir?: string | null;
   /** Per-run scratch directory (also `TMPDIR` for the child). */
   tmpDir?: string | null;
+  /**
+   * Capture mode: the run's `KIRI_CAPTURE_DIR`. Read-only — the plugin parses
+   * the pages the user captured but can never rewrite them. Keep it outside
+   * `tmpDir`, which is writable.
+   */
+  captureDir?: string | null;
 }
 
 /** The descriptor fields the sandbox cares about. */
@@ -76,6 +82,9 @@ export function sandboxArgs(
   if (paths.tmpDir) {
     reads.push(path.resolve(paths.tmpDir));
     writes.push(path.resolve(paths.tmpDir));
+  }
+  if (paths.captureDir) {
+    reads.push(path.resolve(paths.captureDir));
   }
 
   const args = ["--permission"];

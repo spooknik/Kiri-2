@@ -10,3 +10,4 @@ apps/web/prisma/migrations
 package-lock.json
 .pgdata
 data
+packages/sources/*/test/fixtures/dom/

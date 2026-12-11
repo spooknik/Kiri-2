@@ -21,6 +21,7 @@ import type {
   sourceCredentialSchema,
   updateSourceSchema,
 } from "@/lib/contracts/plugins";
+import { capturePluginOf, sourceCaptureView } from "@/lib/plugins/captures";
 import { sealCookie } from "@/lib/plugins/credentials";
 import { filterPluginSettings } from "@/lib/plugins/descriptor";
 import { loadPlugin } from "@/lib/plugins/registry";
@@ -83,13 +84,16 @@ export async function activeSourceJobId(seriesId: string): Promise<string | null
 
 async function buildView(seriesId: string, source: SourceWithPlugin | null): Promise<SourceView> {
   const settings = await readGlobalPluginSettings();
-  const [activeJobId, credentialCount] = await Promise.all([
+  const capturePlugin = source?.plugin ? capturePluginOf(source.plugin) : null;
+  const [activeJobId, credentialCount, capture] = await Promise.all([
     activeSourceJobId(seriesId),
     source?.pluginId
       ? prisma.pluginCredential.count({ where: { pluginId: source.pluginId } })
       : Promise.resolve(0),
+    source && capturePlugin ? sourceCaptureView(source, capturePlugin) : Promise.resolve(null),
   ]);
   return toSourceView({
+    capture,
     seriesId,
     source,
     hasPluginCredential: credentialCount > 0,
@@ -145,6 +149,21 @@ export async function configureSource(
   await loadSeries(seriesId, user, "edit");
 
   const resolved = await resolveUrl(input.url);
+  if (resolved.needsCapture) {
+    // Capture mode: the plugin cannot read the page until the user has opened
+    // it in their browser with the Browser Bridge extension.
+    throw new ApiError(
+      422,
+      "NEEDS_CAPTURE",
+      `${resolved.pluginName ?? "This plugin"} reads this site through your browser. Open the page with the Kiri Browser Bridge extension installed, then add it again.`,
+      {
+        pluginId: resolved.pluginId,
+        pluginName: resolved.pluginName,
+        captureUrl: resolved.captureUrl,
+        captureKind: resolved.captureKind,
+      },
+    );
+  }
   if (!resolved.handled || !resolved.pluginId || !resolved.normalizedUrl) {
     throw badRequest(
       "No installed plugin handles that link. Install a plugin for this site, or check the URL.",

@@ -72,7 +72,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
 }
 
 /**
- * Admin card explaining and configuring the Kiri Cookie Bridge browser
+ * Admin card explaining and configuring the Kiri Browser Bridge browser
  * extension: the ingest/hosts URLs and the bearer token it needs, derived
  * from `APP_SECRET` server-side.
  */
@@ -80,14 +80,14 @@ export function ExtensionTokenCard() {
   const { data, isPending, isError, error } = useExtensionToken();
 
   return (
-    <Card>
+    <Card id="extension-setup">
       <CardHeader>
-        <CardTitle>Cookie bridge extension</CardTitle>
+        <CardTitle>Browser Bridge extension</CardTitle>
         <p className="text-sm text-muted">
-          Install the Kiri Cookie Bridge browser extension (<code>extension/</code> in the
-          repository — see <code>extension/README.md</code>) so visiting a Cloudflare-gated site
-          automatically sends its cookies to this instance, instead of pasting them by hand on each
-          series.
+          Install the Kiri Browser Bridge browser extension (<code>extension/</code> in the
+          repository — see <code>extension/README.md</code>) in desktop Chrome. It forwards cookies
+          for cookie-gated sites and copies series/chapter pages you open for capture-mode plugins.
+          Mobile browsers aren&apos;t supported.
         </p>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">

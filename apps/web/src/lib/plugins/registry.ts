@@ -17,9 +17,10 @@
  */
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import type { MediaType, Plugin, PluginStatus, Prisma } from "@/generated/prisma/client";
+import { Prisma, type MediaType, type Plugin, type PluginStatus } from "@/generated/prisma/client";
 import { pluginsDir, resolveInside } from "@/lib/content/store";
-import type { PluginDescriptor, PluginView } from "@/lib/contracts/plugins";
+import type { ExtensionHostEntry, PluginDescriptor, PluginView } from "@/lib/contracts/plugins";
+import { readCaptureConfig } from "@/lib/plugins/capture-url";
 import {
   DescriptorError,
   hostsMatch,
@@ -68,6 +69,7 @@ function descriptorFields(
   | "license"
   | "minKiriVersion"
   | "descriptorHash"
+  | "captureConfig"
 > {
   const { descriptor } = loaded;
   return {
@@ -84,6 +86,10 @@ function descriptorFields(
     license: descriptor.license ?? null,
     minKiriVersion: descriptor.minKiriVersion ?? null,
     descriptorHash: loaded.descriptorHash,
+    // DB NULL, not JSON null, so "not a capture plugin" is one SQL predicate.
+    captureConfig: descriptor.capture
+      ? (descriptor.capture as unknown as Prisma.InputJsonValue)
+      : Prisma.DbNull,
   };
 }
 
@@ -355,23 +361,46 @@ export async function findPluginsForHost(hostname: string): Promise<LoadedPlugin
   return loaded;
 }
 
-/** Hosts of ENABLED plugins that declare the `cookie` capability. */
-export async function cookieHosts(): Promise<
-  { host: string; pluginId: string; pluginName: string }[]
-> {
+/**
+ * The Browser Bridge host list: one entry per host of every ENABLED plugin
+ * that wants cookies (`cookie` capability) or pages (a `capture` block).
+ *
+ * A cookie plugin contributes all its descriptor hosts, as before capture
+ * mode. A capture plugin contributes its `capture.hosts` with the page rules
+ * and normalisation the extension needs (`capture: null` on its other hosts).
+ * The first plugin (by id) to claim a host wins, so the list is stable.
+ */
+export async function extensionHosts(): Promise<ExtensionHostEntry[]> {
   const rows = await prisma.plugin.findMany({
-    where: { status: "ENABLED", capabilities: { has: "cookie" } },
+    where: {
+      status: "ENABLED",
+      OR: [
+        { capabilities: { has: "cookie" } },
+        { NOT: { captureConfig: { equals: Prisma.DbNull } } },
+      ],
+    },
     orderBy: { id: "asc" },
-    select: { id: true, name: true, hosts: true },
+    select: { id: true, name: true, hosts: true, capabilities: true, captureConfig: true },
   });
   const seen = new Set<string>();
-  const hosts: { host: string; pluginId: string; pluginName: string }[] = [];
+  const hosts: ExtensionHostEntry[] = [];
   for (const row of rows) {
-    for (const host of row.hosts) {
+    const cookie = row.capabilities.includes("cookie");
+    const capture = readCaptureConfig(row.captureConfig);
+    const candidates = [...(cookie ? row.hosts : []), ...(capture?.hosts ?? [])];
+    for (const host of candidates) {
       const normalized = normalizeHostname(host);
       if (normalized === "" || seen.has(normalized)) continue;
       seen.add(normalized);
-      hosts.push({ host: normalized, pluginId: row.id, pluginName: row.name });
+      const captured = capture?.hosts.includes(normalized) ?? false;
+      hosts.push({
+        host: normalized,
+        pluginId: row.id,
+        pluginName: row.name,
+        cookie,
+        capture:
+          capture && captured ? { pages: capture.pages, normalize: capture.normalize ?? {} } : null,
+      });
     }
   }
   return hosts;

@@ -59,6 +59,7 @@ vi.mock("@/hooks/use-plugins", () => ({
 
 vi.mock("@/hooks/use-jobs", () => ({
   useSeriesJobs: () => ({ data: { pages: [{ items: [] }] } }),
+  useCancelJob: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 vi.mock("@/hooks/use-profile", () => ({
@@ -89,7 +90,13 @@ afterEach(() => {
 
 const baseSource: SourceView = {
   seriesId: "series-1",
-  plugin: { id: "mangadex", name: "MangaDex", status: "ENABLED", needsCookie: false },
+  plugin: {
+    id: "mangadex",
+    name: "MangaDex",
+    status: "ENABLED",
+    needsCookie: false,
+    capture: false,
+  },
   v1Site: null,
   normalizedUrl: "https://mangadex.org/title/abc",
   status: "READY",
@@ -104,6 +111,7 @@ const baseSource: SourceView = {
   effectiveIntervalMinutes: 1440,
   activeJobId: null,
   settings: {},
+  capture: null,
 };
 
 function renderSection(props: { seriesId?: string; canEdit?: boolean } = {}) {
@@ -189,7 +197,13 @@ describe("SourceSection", () => {
         status: "FAILED",
         lastError: "Cloudflare challenge detected",
         lastErrorCode: "NEEDS_CREDENTIAL",
-        plugin: { id: "mangadex", name: "MangaDex", status: "ENABLED", needsCookie: true },
+        plugin: {
+          id: "mangadex",
+          name: "MangaDex",
+          status: "ENABLED",
+          needsCookie: true,
+          capture: false,
+        },
       },
       isPending: false,
       isError: false,
@@ -199,9 +213,9 @@ describe("SourceSection", () => {
     expect(screen.getByText("Cloudflare challenge detected")).toBeInTheDocument();
     expect(screen.getByText("This site needs a browser cookie")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /paste cookie/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /use the cookie bridge extension/i })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /use the browser bridge extension/i })).toHaveAttribute(
       "href",
-      "/admin/plugins",
+      "/admin/plugins#extension-setup",
     );
   });
 
@@ -220,11 +234,191 @@ describe("SourceSection", () => {
     };
     renderSection();
     expect(
-      screen.getByText(/ask an admin to set up the cookie bridge extension/i),
+      screen.getByText(/ask an admin to set up the browser bridge extension/i),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("link", { name: /use the cookie bridge extension/i }),
+      screen.queryByRole("link", { name: /use the browser bridge extension/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("PENDING + NEEDS_CAPTURE: shows a call to action with site link instead of an error or sync queued", () => {
+    sourceResult = {
+      data: {
+        ...baseSource,
+        status: "PENDING",
+        lastError: "Waiting for capture",
+        lastErrorCode: "NEEDS_CAPTURE",
+        lastSyncedAt: null,
+        normalizedUrl: "https://www.mangago.me/read-manga/mousetrap/",
+        plugin: {
+          id: "mangago",
+          name: "Mangago",
+          status: "ENABLED",
+          needsCookie: false,
+          capture: true,
+        },
+        capture: {
+          seriesUrl: "https://www.mangago.me/read-manga/mousetrap/",
+          seriesCapturedAt: null,
+          awaitingCount: 0,
+          awaiting: [],
+          capturedPendingCount: 0,
+          syncScheduled: false,
+        },
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+    };
+    renderSection();
+    expect(screen.getByText("Open this series in your browser")).toBeInTheDocument();
+    expect(screen.queryByText("Sync queued…")).not.toBeInTheDocument();
+    const openLink = screen.getByRole("link", { name: /open on mangago/i });
+    expect(openLink).toHaveAttribute("href", "https://www.mangago.me/read-manga/mousetrap/");
+    expect(openLink).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("link", { name: /extension setup/i })).toHaveAttribute(
+      "href",
+      "/admin/plugins#extension-setup",
+    );
+  });
+
+  it("PENDING + syncScheduled: tells the user the captured page is about to sync", () => {
+    sourceResult = {
+      data: {
+        ...baseSource,
+        status: "PENDING",
+        lastErrorCode: null,
+        plugin: {
+          id: "mangago",
+          name: "Mangago",
+          status: "ENABLED",
+          needsCookie: false,
+          capture: true,
+        },
+        capture: {
+          seriesUrl: "https://www.mangago.me/read-manga/mousetrap/",
+          seriesCapturedAt: "2026-01-01T00:00:00.000Z",
+          awaitingCount: 0,
+          awaiting: [],
+          capturedPendingCount: 0,
+          syncScheduled: true,
+        },
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+    };
+    renderSection();
+    expect(screen.getByText("Page captured — sync starting shortly…")).toBeInTheDocument();
+  });
+
+  it("READY (capture plugin): shows last captured, hides timed auto-sync, and lists awaiting chapters as plain links", () => {
+    sourceResult = {
+      data: {
+        ...baseSource,
+        status: "READY",
+        normalizedUrl: "https://www.mangago.me/read-manga/mousetrap/",
+        plugin: {
+          id: "mangago",
+          name: "Mangago",
+          status: "ENABLED",
+          needsCookie: false,
+          capture: true,
+        },
+        capture: {
+          seriesUrl: "https://www.mangago.me/read-manga/mousetrap/",
+          seriesCapturedAt: "2026-01-01T00:00:00.000Z",
+          awaitingCount: 2,
+          awaiting: [
+            {
+              chapterId: "ch-1",
+              title: "Chapter 1",
+              number: 1,
+              url: "https://www.mangago.me/read-manga/mousetrap/c001/",
+            },
+            {
+              chapterId: "ch-bad",
+              title: "Bad link",
+              number: 2,
+              url: "javascript:alert(1)",
+            },
+          ],
+          capturedPendingCount: 1,
+          syncScheduled: true,
+        },
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+    };
+    renderSection();
+    expect(screen.getByText(/last captured: series page/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Auto-sync")).not.toBeInTheDocument();
+    expect(screen.getByText("2 chapters waiting for capture")).toBeInTheDocument();
+    expect(screen.getByText(/1 captured chapter waiting for the next sync/i)).toBeInTheDocument();
+    const ch1Link = screen.getByRole("link", { name: /ch\. 1 · chapter 1/i });
+    expect(ch1Link).toHaveAttribute("href", "https://www.mangago.me/read-manga/mousetrap/c001/");
+    expect(ch1Link).toHaveAttribute("target", "_blank");
+    // Unsafe non-http(s) URLs are never rendered as links.
+    expect(screen.queryByRole("link", { name: /bad link/i })).not.toBeInTheDocument();
+  });
+
+  it("members (canEdit: false) see a read-only capture status line for NEEDS_CAPTURE and awaiting chapters", () => {
+    sourceResult = {
+      data: {
+        ...baseSource,
+        status: "PENDING",
+        lastErrorCode: "NEEDS_CAPTURE",
+        plugin: {
+          id: "mangago",
+          name: "Mangago",
+          status: "ENABLED",
+          needsCookie: false,
+          capture: true,
+        },
+        capture: {
+          seriesUrl: "https://www.mangago.me/read-manga/mousetrap/",
+          seriesCapturedAt: null,
+          awaitingCount: 0,
+          awaiting: [],
+          capturedPendingCount: 0,
+          syncScheduled: false,
+        },
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+    };
+    renderSection({ canEdit: false });
+    expect(screen.getByText(/waiting for this series page to be opened/i)).toBeInTheDocument();
+    cleanup();
+
+    sourceResult = {
+      data: {
+        ...baseSource,
+        status: "READY",
+        plugin: {
+          id: "mangago",
+          name: "Mangago",
+          status: "ENABLED",
+          needsCookie: false,
+          capture: true,
+        },
+        capture: {
+          seriesUrl: "https://www.mangago.me/read-manga/mousetrap/",
+          seriesCapturedAt: "2026-01-01T00:00:00.000Z",
+          awaitingCount: 3,
+          awaiting: [],
+          capturedPendingCount: 0,
+          syncScheduled: false,
+        },
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+    };
+    renderSection({ canEdit: false });
+    expect(screen.getByText(/3 chapters waiting for capture/i)).toBeInTheDocument();
   });
 
   it("members (canEdit: false) see only a read-only status line, no actions", () => {

@@ -59,6 +59,7 @@ const basePlugin: PluginView = {
   updatedAt: "2026-01-02T00:00:00.000Z",
   sourceCount: 3,
   hasCredential: false,
+  capture: false,
 };
 
 function renderCard(plugin: Partial<PluginView> = {}) {
@@ -128,6 +129,25 @@ describe("PluginCard", () => {
     updatePluginState = { isPending: true, variables: { id: "some-other-plugin" } };
     renderCard();
     expect(screen.getByRole("button", { name: "Disable" })).not.toBeDisabled();
+  });
+
+  it("shows the 'Needs your browser' badge and setup link for capture plugins", () => {
+    renderCard({ capabilities: ["network", "capture"], capture: true });
+    const badge = screen.getByText("Needs your browser");
+    expect(badge).toBeInTheDocument();
+    expect(badge.closest("span")).toHaveAttribute(
+      "title",
+      "Reads pages you open in a desktop browser with the Kiri Browser Bridge extension",
+    );
+    expect(screen.getByRole("link", { name: /browser bridge setup/i })).toHaveAttribute(
+      "href",
+      "#extension-setup",
+    );
+  });
+
+  it("shows 'Needs your browser' when plugin.capture is true even without the capability tag", () => {
+    renderCard({ capabilities: ["network"], capture: true });
+    expect(screen.getByText("Needs your browser")).toBeInTheDocument();
   });
 
   it("opens a confirm dialog mentioning affected series before uninstalling", () => {

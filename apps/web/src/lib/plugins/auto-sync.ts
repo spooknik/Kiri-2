@@ -15,7 +15,12 @@
  * Modes: `INHERIT` follows the instance interval (and is off entirely while
  * `AppSetting.autoSyncEnabled` is false), `CUSTOM` uses its own, `DISABLED`
  * never runs.
+ *
+ * Capture-mode plugins are skipped: a timed sync of a site Kiri may not load
+ * can only re-read the pages it already has. Their syncs are queued when a
+ * captured page arrives instead (`src/lib/plugins/captures.ts`).
  */
+import { Prisma } from "@/generated/prisma/client";
 import type { AutoSyncMode } from "@/lib/contracts/plugins";
 import { enqueueAutoSync } from "@/lib/plugins/source";
 import { effectiveIntervalMinutes } from "@/lib/plugins/serialize";
@@ -76,7 +81,8 @@ export async function runAutoSyncSweep(now: Date = new Date()): Promise<number> 
       // When global auto-sync is off, INHERIT sources are paused, but sources
       // with an explicit CUSTOM schedule still run on their own interval.
       autoSyncMode: settings.autoSyncEnabled ? { not: "DISABLED" } : "CUSTOM",
-      plugin: { is: { status: "ENABLED" } },
+      // Capture plugins sync when a page arrives, never on a timer.
+      plugin: { is: { status: "ENABLED", captureConfig: { equals: Prisma.DbNull } } },
       // A source with a job in flight is busy; the next sweep will find it.
       series: {
         is: {

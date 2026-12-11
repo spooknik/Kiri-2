@@ -1,6 +1,6 @@
 /**
  * GET /api/admin/plugins/extension-token — the token and URLs an admin pastes
- * into the Kiri Cookie Bridge extension.
+ * into the Kiri Browser Bridge extension.
  *
  * The token is derived from APP_SECRET rather than stored, so this endpoint
  * simply re-derives it. Admin-only, and `no-store` so it never lands in a

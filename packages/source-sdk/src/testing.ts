@@ -1,22 +1,34 @@
 /**
  * `@kiri/source-sdk/testing` — the harness a plugin author tests against.
  *
- * Three pieces, all dependency-free:
+ * Four pieces, all dependency-free:
  *  - {@link startFixtureServer}: a static `node:http` server on a random port,
  *    so a plugin is exercised end-to-end without touching a real site (and can
  *    be made to fail on demand, to test resume/checkpoint behaviour);
  *  - {@link runPlugin}: spawns `node <entry> <verb> …` exactly as Kiri does and
  *    returns the parsed events, the exit code and stderr;
+ *  - {@link withCaptures}: a `KIRI_CAPTURE_DIR` for capture-mode plugins;
  *  - {@link makeTmpDir}: a throwaway output directory.
  */
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import {
+  CAPTURE_INDEX_FILE,
+  matchCapturePage,
+  normalizeCaptureUrl,
+  parseTestFetchOrigins,
+  TEST_FETCH_ORIGINS_ENV,
+  type CaptureIndexEntry,
+  type CaptureNormalizeOptions,
+  type CapturePageKind,
+  type CapturePageRule,
+} from "./capture.js";
 import {
   parseEventLine,
   type ErrorEvent,
@@ -63,7 +75,24 @@ export interface FixtureServer {
   /** Make one path answer `status` instead of the file (once per `times`). */
   fail(pathname: string, status?: number, times?: number): void;
   clearFailures(): void;
+  /**
+   * `{ KIRI_TEST_FETCH_ORIGINS: baseUrl }`. {@link runPlugin} already adds every
+   * open fixture server's origin, so this is only needed for other runners.
+   */
+  env: Record<string, string>;
   close(): Promise<void>;
+}
+
+/**
+ * Origins of the fixture servers open in this process. {@link runPlugin}
+ * passes them as `KIRI_TEST_FETCH_ORIGINS`, so a capture-mode plugin may reach
+ * its fixture server (images, scripts) without listing it in `fetchHosts`.
+ */
+const openFixtureOrigins = new Set<string>();
+
+/** The `KIRI_TEST_FETCH_ORIGINS` value {@link runPlugin} would add right now. */
+export function fixtureFetchOrigins(): string {
+  return [...openFixtureOrigins].join(",");
 }
 
 /** Serve `rootDir` over HTTP on an ephemeral port. */
@@ -143,10 +172,13 @@ export async function startFixtureServer(
 
   const address = server.address() as AddressInfo;
   const baseUrl = `http://${host}:${address.port}`;
+  const origin = parseTestFetchOrigins(baseUrl)[0];
+  if (origin !== undefined) openFixtureOrigins.add(origin);
 
   return {
     baseUrl,
     port: address.port,
+    env: origin === undefined ? {} : { [TEST_FETCH_ORIGINS_ENV]: origin },
     requests,
     url: (pathname) => `${baseUrl}/${pathname.replace(/^\/+/, "")}`,
     fail: (pathname, status = 500, times = Number.MAX_SAFE_INTEGER) => {
@@ -155,6 +187,7 @@ export async function startFixtureServer(
     clearFailures: () => failures.clear(),
     close: () =>
       new Promise<void>((resolve) => {
+        if (origin !== undefined) openFixtureOrigins.delete(origin);
         server.closeAllConnections?.();
         server.close(() => resolve());
       }),
@@ -166,7 +199,11 @@ export async function startFixtureServer(
 /* -------------------------------------------------------------------------- */
 
 export interface RunPluginOptions {
-  /** Added to a KIRI_*-free copy of `process.env`, so tests stay hermetic. */
+  /**
+   * Added to a KIRI_*-free copy of `process.env`, so tests stay hermetic.
+   * Unless it sets `KIRI_TEST_FETCH_ORIGINS` itself, the origins of every open
+   * {@link startFixtureServer} are added (see {@link fixtureFetchOrigins}).
+   */
   env?: Record<string, string | undefined>;
   cwd?: string;
   /** Kill the plugin after this long. Default 60 000 ms. */
@@ -203,6 +240,8 @@ export function runPlugin(
     if (key.startsWith("KIRI_")) continue;
     baseEnv[key] = value;
   }
+  const fixtureOrigins = fixtureFetchOrigins();
+  if (fixtureOrigins !== "") baseEnv[TEST_FETCH_ORIGINS_ENV] = fixtureOrigins;
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries({ ...baseEnv, ...(options.env ?? {}) })) {
     if (value !== undefined) env[key] = value;
@@ -277,6 +316,117 @@ export function runPlugin(
       });
     });
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Captures                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** One captured page; a plain string is shorthand for `{ html }`. */
+export interface CaptureFixture {
+  html: string;
+  /** Default: the kind of the matching `pages` rule, else `"series"`. */
+  kind?: CapturePageKind;
+  /** Default: the `capturedAt` option, else now. */
+  capturedAt?: string;
+}
+
+export interface WithCapturesOptions {
+  /**
+   * The plugin's `normalize` rules, so the index holds normalised URLs the way
+   * Kiri writes it (the SDK re-normalises on lookup either way).
+   */
+  normalize?: CaptureNormalizeOptions;
+  /** The plugin's `pages` rules, used to fill in each page's `kind`. */
+  pages?: readonly CapturePageRule[];
+  capturedAt?: string;
+}
+
+export interface Captures {
+  /** The capture directory (`index.json` + one `.html` per page). */
+  dir: string;
+  /** Spread into `runPlugin`'s `env`. */
+  env: { KIRI_CAPTURE_DIR: string };
+  /** Capture (or replace) one more page, e.g. between two syncs. */
+  add(url: string, page: string | CaptureFixture): Promise<void>;
+  /** Forget a page. */
+  remove(url: string): Promise<void>;
+  /** Delete the directory. */
+  close(): Promise<void>;
+}
+
+/**
+ * A `KIRI_CAPTURE_DIR` laid out exactly as Kiri writes it, for capture-mode
+ * plugin tests. Composes with {@link startFixtureServer} (images, scripts) and
+ * {@link runPlugin}:
+ *
+ * ```js
+ * const captures = await withCaptures({ [seriesUrl]: seriesHtml }, descriptor.capture);
+ * const result = await runPlugin(entry, ["sync", seriesUrl, "--output", out], {
+ *   env: { ...captures.env },
+ * });
+ * await captures.close();
+ * ```
+ */
+export async function withCaptures(
+  pages: Record<string, string | CaptureFixture>,
+  options: WithCapturesOptions = {},
+): Promise<Captures> {
+  const dir = await mkdtemp(path.join(tmpdir(), "kiri-captures-"));
+  const entries = new Map<string, CaptureIndexEntry>();
+  let counter = 0;
+
+  const keyOf = (url: string): string => {
+    const key = normalizeCaptureUrl(url, options.normalize);
+    if (key === null) throw new TypeError(`withCaptures: not an http(s) URL: ${url}`);
+    return key;
+  };
+  const writeIndex = (): Promise<void> =>
+    writeFile(
+      path.join(dir, CAPTURE_INDEX_FILE),
+      `${JSON.stringify([...entries.values()], null, 2)}\n`,
+      "utf8",
+    );
+  const put = async (url: string, page: string | CaptureFixture): Promise<void> => {
+    const fixture = typeof page === "string" ? { html: page } : page;
+    const key = keyOf(url);
+    counter += 1;
+    const file = `page-${String(counter).padStart(3, "0")}.html`;
+    await writeFile(path.join(dir, file), fixture.html, "utf8");
+    entries.set(key, {
+      url: key,
+      file,
+      capturedAt: fixture.capturedAt ?? options.capturedAt ?? new Date().toISOString(),
+      kind:
+        fixture.kind ??
+        (options.pages
+          ? (matchCapturePage(url, options.pages) ?? matchCapturePage(key, options.pages))
+          : null) ??
+        "series",
+    });
+  };
+
+  try {
+    for (const [url, page] of Object.entries(pages)) await put(url, page);
+    await writeIndex();
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+
+  return {
+    dir,
+    env: { KIRI_CAPTURE_DIR: dir },
+    add: async (url, page) => {
+      await put(url, page);
+      await writeIndex();
+    },
+    remove: async (url) => {
+      entries.delete(keyOf(url));
+      await writeIndex();
+    },
+    close: () => rm(dir, { recursive: true, force: true }),
+  };
 }
 
 /* -------------------------------------------------------------------------- */

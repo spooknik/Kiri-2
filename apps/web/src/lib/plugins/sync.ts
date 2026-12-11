@@ -13,11 +13,19 @@
  *     burns the site's patience — it is a notification asking for one;
  *   - an **automatic** sync that found nothing new says nothing at all. Only
  *     new chapters, and manual runs, are worth a notification.
+ *
+ * Capture mode (docs/CAPTURE-MODE.md): for a plugin with a `capture` block
+ * the run also gets `KIRI_CAPTURE_DIR` — the stored captures of the series
+ * page and of every chapter not yet completed, written to a read-only
+ * per-job directory that is deleted afterwards. A missing series page
+ * (`NEEDS_CAPTURE`) parks the source as PENDING with that code — a call to
+ * action, not a failure — and when the run ends it queues one follow-up sync
+ * if pages it could not have seen have arrived meanwhile.
  */
 import { z } from "zod";
 import { ManifestError } from "@/lib/content/manifest";
 import { ingestManifest, type IngestResult } from "@/lib/content/ingest";
-import { ensureDir, libraryDir, resolveInside } from "@/lib/content/store";
+import { ensureDir, libraryDir, removeDirSafe, resolveInside } from "@/lib/content/store";
 import { credentialForSource } from "@/lib/plugins/credentials";
 import { filterPluginSettings } from "@/lib/plugins/descriptor";
 import { getEnv } from "@/lib/env";
@@ -29,6 +37,15 @@ import { bundledSdkVersion, resolveSdkDir } from "@/lib/plugins/sdk-link";
 import { readSourceConfig } from "@/lib/plugins/serialize";
 import { prisma } from "@/lib/prisma";
 import { readGlobalPluginSettings } from "@/lib/plugins/app-settings";
+import {
+  deleteCompletedChapterCaptures,
+  needsFollowUpSync,
+  queueFollowUpSync,
+  relevantCaptureKeys,
+  writeCaptureDir,
+  type CapturePlugin,
+  type CaptureSnapshot,
+} from "@/lib/plugins/captures";
 
 /** Page downloads a plugin may run in parallel. */
 export const SYNC_CONCURRENCY = 4;
@@ -56,6 +73,23 @@ export interface SyncResult {
   warnings: string[];
   credentialOrigin: "series" | "plugin" | "none";
   sandboxed: boolean;
+  /**
+   * Capture mode: chapters this run skipped because their page has not been
+   * captured yet (the plugin's `chaptersAwaitingCapture`); null for other
+   * plugins and for `verify`.
+   */
+  chaptersAwaitingCapture: number | null;
+  /** Capture mode: pages handed to the plugin (`KIRI_CAPTURE_DIR`); null otherwise. */
+  capturesProvided: number | null;
+  /** Capture mode: a follow-up sync was queued for pages that arrived during the run. */
+  followUpQueued: boolean;
+}
+
+/** `chaptersAwaitingCapture` from a plugin's `result` data, if it reported one. */
+export function readChaptersAwaitingCapture(data: unknown): number | null {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+  const value = (data as Record<string, unknown>)["chaptersAwaitingCapture"];
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -143,6 +177,80 @@ export async function runSourceSync(ctx: JobContext): Promise<SyncResult> {
     data: { status: "RUNNING", lastError: null, lastErrorCode: null },
   });
 
+  // Capture mode. The config comes from the descriptor on disk, not the row:
+  // it is what the SDK will enforce. The directory is a sibling of the
+  // writable scratch directory, so the sandbox can grant it read-only.
+  const capturePlugin: CapturePlugin | null =
+    verify || !plugin.descriptor.capture
+      ? null
+      : { id: plugin.row.id, name: plugin.row.name, config: plugin.descriptor.capture };
+  const captureDir = capturePlugin ? resolveInside(ctx.tmpDir, "captures") : null;
+  try {
+    return await runWithCaptures(ctx, {
+      config,
+      verify,
+      source,
+      plugin,
+      credential,
+      settings,
+      appSettings,
+      outputDir,
+      scratch,
+      capturePlugin,
+      captureDir,
+    });
+  } finally {
+    if (captureDir) await removeDirSafe(captureDir).catch(() => undefined);
+  }
+}
+
+interface RunInput {
+  config: SyncJobConfig;
+  verify: boolean;
+  source: { id: string; seriesId: string; normalizedUrl: string | null };
+  plugin: NonNullable<Awaited<ReturnType<typeof loadPlugin>>>;
+  credential: Awaited<ReturnType<typeof credentialForSource>>;
+  settings: Record<string, string | number | boolean>;
+  appSettings: Awaited<ReturnType<typeof readGlobalPluginSettings>>;
+  outputDir: string;
+  scratch: string;
+  capturePlugin: CapturePlugin | null;
+  captureDir: string | null;
+}
+
+async function runWithCaptures(ctx: JobContext, input: RunInput): Promise<SyncResult> {
+  const { config, verify, source, plugin, credential, settings, appSettings, outputDir, scratch } =
+    input;
+  const { capturePlugin, captureDir } = input;
+
+  let snapshot: CaptureSnapshot | null = null;
+  if (capturePlugin && captureDir) {
+    const keys = await relevantCaptureKeys(source, capturePlugin.config);
+    snapshot = await writeCaptureDir(captureDir, capturePlugin.id, keys);
+    ctx.log(
+      `Capture mode: ${snapshot.entries.size} captured page(s) of ${keys.length} wanted handed to the plugin`,
+    );
+  }
+
+  /** After the run: one more sync if pages it could not have seen are stored now. */
+  const followUp = async (): Promise<boolean> => {
+    if (!capturePlugin || !snapshot) return false;
+    try {
+      const keys = await relevantCaptureKeys(source, capturePlugin.config);
+      if (!(await needsFollowUpSync(capturePlugin.id, keys, snapshot))) return false;
+      const queued = await queueFollowUpSync({
+        seriesId: config.seriesId,
+        sourceId: source.id,
+        pluginId: capturePlugin.id,
+      });
+      if (queued) ctx.log("New captures arrived during this run; another sync is queued");
+      return queued;
+    } catch (error) {
+      ctx.log(`Could not check for newer captures: ${String(error)}`);
+      return false;
+    }
+  };
+
   /* 3. Run ---------------------------------------------------------------- */
   const args = verify
     ? ["--output", outputDir]
@@ -164,7 +272,9 @@ export async function runSourceSync(ctx: JobContext): Promise<SyncResult> {
     sdkDir: resolveSdkDir(),
     signal: ctx.signal,
     timeouts: { idle: SYNC_IDLE_TIMEOUT_MS, total: getEnv().JOB_TIMEOUT_MS },
+    ...(captureDir ? { captureDir } : {}),
     env: {
+      ...(captureDir ? { KIRI_CAPTURE_DIR: captureDir } : {}),
       ...(credential.cookie ? { KIRI_COOKIE: credential.cookie } : {}),
       ...(credential.userAgent ? { KIRI_USER_AGENT: credential.userAgent } : {}),
       KIRI_OUTPUT_DIR: outputDir,
@@ -189,7 +299,13 @@ export async function runSourceSync(ctx: JobContext): Promise<SyncResult> {
 
   /* 4. Failures ----------------------------------------------------------- */
   if (run.error) {
-    await handleFailure(ctx, source.id, config, run.error);
+    await handleFailure(
+      ctx,
+      source.id,
+      config,
+      run.error,
+      run.error.code === "NEEDS_CAPTURE" ? followUp : undefined,
+    );
   }
 
   /* 5. Ingest ------------------------------------------------------------- */
@@ -218,17 +334,36 @@ export async function runSourceSync(ctx: JobContext): Promise<SyncResult> {
     },
   });
 
+  const chaptersAwaitingCapture = capturePlugin ? readChaptersAwaitingCapture(run.result) : null;
+  let followUpQueued = false;
+  if (capturePlugin) {
+    // Completed chapters no longer need their page; free the space now rather
+    // than at the next retention sweep.
+    const freed = await deleteCompletedChapterCaptures(capturePlugin, config.seriesId).catch(
+      () => 0,
+    );
+    if (freed > 0) ctx.log(`Dropped ${freed} capture(s) of completed chapters`);
+    if (chaptersAwaitingCapture) {
+      ctx.log(`${chaptersAwaitingCapture} chapter(s) are waiting for their page to be captured`);
+    }
+    followUpQueued = await followUp();
+  }
+
   /* 6. Notifications ------------------------------------------------------ */
   await notifyNewChapters(config.seriesId, ingest);
   if (!config.autoSync && ctx.job.requestedById) {
+    const awaiting =
+      chaptersAwaitingCapture && chaptersAwaitingCapture > 0
+        ? ` ${chaptersAwaitingCapture} chapter(s) are waiting for you to open them in your browser.`
+        : "";
     await createNotifications({
       userIds: [ctx.job.requestedById],
       type: "SYNC_COMPLETED",
       title: verify ? "Verify finished" : "Sync finished",
       message:
-        ingest.newlyCompleted.length > 0
+        (ingest.newlyCompleted.length > 0
           ? `${ingest.newlyCompleted.length} new chapter(s) are ready to read.`
-          : "No new chapters this time.",
+          : "No new chapters this time.") + awaiting,
       link: `/series/${config.seriesId}`,
       seriesId: config.seriesId,
       jobId: ctx.job.id,
@@ -247,6 +382,9 @@ export async function runSourceSync(ctx: JobContext): Promise<SyncResult> {
     warnings: ingest.warnings,
     credentialOrigin: credential.origin,
     sandboxed: run.sandboxed,
+    chaptersAwaitingCapture,
+    capturesProvided: snapshot ? snapshot.entries.size : null,
+    followUpQueued,
   };
 }
 
@@ -289,8 +427,30 @@ async function handleFailure(
   sourceId: string,
   config: SyncJobConfig,
   failure: PluginFailure,
+  onNeedsCaptureFollowUp?: () => Promise<boolean>,
 ): Promise<never> {
   const message = failure.hint ? `${failure.message} — ${failure.hint}` : failure.message;
+
+  // Capture mode: the series page has not been captured yet. That is the
+  // normal first state of such a source, a call to action rather than a
+  // failure: PENDING, no SYNC_FAILED notification, no retry.
+  if (failure.code === "NEEDS_CAPTURE") {
+    await prisma.source
+      .update({
+        where: { id: sourceId },
+        data: {
+          status: "PENDING",
+          lastError: message.slice(0, 2000),
+          lastErrorCode: "NEEDS_CAPTURE",
+        },
+      })
+      .catch(() => undefined);
+    // Queue the follow-up only after the source state is written, so a newly
+    // claimed follow-up job can never be overwritten with PENDING/NEEDS_CAPTURE.
+    if (onNeedsCaptureFollowUp) await onNeedsCaptureFollowUp();
+    throw new JobFailure("NEEDS_CAPTURE", message, { retryable: false });
+  }
+
   // User cancellation is not a broken source: restore PENDING (or READY if
   // synced before) and do not emit a SYNC_FAILED notification.
   if (failure.code === "CANCELLED") {
@@ -314,7 +474,7 @@ async function handleFailure(
         title: `${series.title} needs a cookie`,
         message:
           `${message} Paste a fresh cookie and matching User-Agent on the series page, ` +
-          "or capture one with the Kiri Cookie Bridge extension.",
+          "or capture one with the Kiri Browser Bridge extension.",
         link: `/series/${config.seriesId}`,
         seriesId: config.seriesId,
         jobId: ctx.job.id,

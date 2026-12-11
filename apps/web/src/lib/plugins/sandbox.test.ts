@@ -53,6 +53,14 @@ describe("sandboxArgs", () => {
     expect(args).toContain(`--allow-fs-write=${paths.tmpDir}`);
   });
 
+  it("grants the capture directory read access only", () => {
+    const captureDir = path.resolve("/data/tmp/jobs/job-1-captures");
+    const args = sandboxArgs(strict, { ...paths, captureDir }, "on");
+    expect(args).toContain(`--allow-fs-read=${captureDir}`);
+    expect(args).not.toContain(`--allow-fs-write=${captureDir}`);
+    expect(sandboxArgs(strict, paths, "on").some((arg) => arg.includes("captures"))).toBe(false);
+  });
+
   it("never grants write to the plugin or SDK directories", () => {
     const args = sandboxArgs(strict, paths, "on");
     expect(args).not.toContain(`--allow-fs-write=${paths.pluginDir}`);

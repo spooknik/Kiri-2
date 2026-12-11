@@ -19,7 +19,8 @@ hooks, done.
 - [9. Packaging and installing](#9-packaging-and-installing)
 - [10. The neutral-SDK policy](#10-the-neutral-sdk-policy)
 - [11. Porting a Kiri V1 ripper](#11-porting-a-kiri-v1-ripper)
-- [12. Checklist](#12-checklist)
+- [12. Capture mode](#12-capture-mode)
+- [13. Checklist](#13-checklist)
 
 ---
 
@@ -61,7 +62,7 @@ validates it at install time and at every boot.
   "sdk": "^2.0.0", // @kiri/source-sdk range this plugin needs
   "entry": "./src/index.mjs", // relative to the plugin directory
   "hosts": ["mangadex.org", "*.mangadex.org"], // one '*' label allowed, leftmost only
-  "capabilities": ["network"], // subset of: network | cookie | browser | subprocess
+  "capabilities": ["network"], // subset of: network | cookie | browser | subprocess | capture
   "mediaTypes": ["MANGA"], // MANGA MANHWA MANHUA COMIC LIGHT_NOVEL NOVEL BOOK OTHER
   "adult": false,
   "homepage": "https://github.com/…",
@@ -80,6 +81,7 @@ validates it at install time and at every boot.
 | `hosts`        | Drives the `resolve` fan-out and the cookie-bridge host list. Keep it tight: a plugin that claims `*.com` is asked about every link.                                                           |
 | `capabilities` | Declarative. `cookie` puts the plugin's hosts in the browser extension's list; `browser`/`subprocess` show a warning badge and relax the sandbox flags. They are **not** a security boundary.  |
 | `settings`     | Rendered as a form on the series' source panel; the values reach the plugin as `KIRI_SETTINGS` (→ `ctx.settings`). `type`: `string \| number \| boolean \| select` (`select` needs `options`). |
+| `capture`      | Optional. Pages on these hosts are read from pages the user opened in their own browser instead of the network; see [§12](#12-capture-mode). Pair it with the `capture` capability.            |
 
 ---
 
@@ -87,17 +89,19 @@ validates it at install time and at every boot.
 
 ### Verbs
 
-| Verb       | argv                                                                             | Emits                                                                                                                                        | Exit |
-| ---------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| `hello`    | `node <entry> hello`                                                             | `hello`                                                                                                                                      | 0    |
-| `resolve`  | `node <entry> resolve <url>`                                                     | `hello`, `result{handled, normalizedUrl, slug, title?, mediaType?, coverUrl?, externalId?}`                                                  | 0    |
-| `discover` | `node <entry> discover <url>`                                                    | `hello`, `chapter`×n, `result{chapterCount, series}`                                                                                         | 0    |
-| `sync`     | `node <entry> sync <url> --output <dir> [--limit n] [--force] [--chapter slug]…` | `hello`, `progress`, `chapter`, `result{chaptersTotal, chaptersCompleted, chaptersFailed, pagesDownloaded}` + manifest on disk               | 0    |
-| `verify`   | `node <entry> verify --output <dir>`                                             | `hello`, `progress`, `chapter`, `result{chaptersTotal, chaptersCompleted, chaptersFailed, pagesVerified, pagesMissing}` + rewritten statuses | 0    |
+| Verb       | argv                                                                             | Emits                                                                                                                                                    | Exit |
+| ---------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `hello`    | `node <entry> hello`                                                             | `hello`                                                                                                                                                  | 0    |
+| `resolve`  | `node <entry> resolve <url>`                                                     | `hello`, `result{handled, normalizedUrl, slug, title?, mediaType?, coverUrl?, externalId?}`                                                              | 0    |
+| `discover` | `node <entry> discover <url>`                                                    | `hello`, `chapter`×n, `result{chapterCount, series}`                                                                                                     | 0    |
+| `sync`     | `node <entry> sync <url> --output <dir> [--limit n] [--force] [--chapter slug]…` | `hello`, `progress`, `chapter`, `result{chaptersTotal, chaptersCompleted, chaptersFailed, pagesDownloaded, chaptersAwaitingCapture?}` + manifest on disk | 0    |
+| `verify`   | `node <entry> verify --output <dir>`                                             | `hello`, `progress`, `chapter`, `result{chaptersTotal, chaptersCompleted, chaptersFailed, pagesVerified, pagesMissing}` + rewritten statuses             | 0    |
 
 - `--output=<dir>` and `--output <dir>` are both accepted; `KIRI_OUTPUT_DIR` is
   the fallback.
-- `--limit n` caps how many _pending_ chapters this run downloads.
+- `--limit n` caps how many _pending_ chapters this run downloads. It counts
+  chapters the run actually works on: a chapter skipped because its page has
+  not been captured yet (capture mode, §12) does not use up the limit.
 - `--force` re-downloads completed chapters and existing page files.
 - `--chapter slug` (repeatable) syncs exactly those chapters, completed or not.
   An unknown slug is `NOT_FOUND` (exit 4).
@@ -110,18 +114,20 @@ validates it at install time and at every boot.
 The host passes an allowlist and strips its own secrets (`DATABASE_URL`,
 `APP_SECRET`, …).
 
-| Variable                 | Meaning                                                                           |
-| ------------------------ | --------------------------------------------------------------------------------- |
-| `KIRI_COOKIE`            | Raw `Cookie:` header for the site (per-series cookie, else the plugin credential) |
-| `KIRI_USER_AGENT`        | The User-Agent the cookie was captured with — send both or neither                |
-| `KIRI_OUTPUT_DIR`        | Series directory (`--output` wins)                                                |
-| `KIRI_PLUGIN_DIR`        | Directory holding `kiri-plugin.json`                                              |
-| `KIRI_SDK_VERSION`       | SDK version the host linked (checked against `sdk`)                               |
-| `KIRI_APP_VERSION`       | Kiri version                                                                      |
-| `KIRI_VERBOSE`           | `1` → debug logs, and every event is mirrored to stderr                           |
-| `KIRI_CONCURRENCY`       | Page download concurrency (default 4, max 16)                                     |
-| `KIRI_SETTINGS`          | JSON object of the source's settings → `ctx.settings`                             |
-| `PLAYWRIGHT_*`, `TMPDIR` | For the browser helper and temp files                                             |
+| Variable                  | Meaning                                                                                  |
+| ------------------------- | ---------------------------------------------------------------------------------------- |
+| `KIRI_COOKIE`             | Raw `Cookie:` header for the site (per-series cookie, else the plugin credential)        |
+| `KIRI_USER_AGENT`         | The User-Agent the cookie was captured with — send both or neither                       |
+| `KIRI_OUTPUT_DIR`         | Series directory (`--output` wins)                                                       |
+| `KIRI_PLUGIN_DIR`         | Directory holding `kiri-plugin.json`                                                     |
+| `KIRI_SDK_VERSION`        | SDK version the host linked (checked against `sdk`)                                      |
+| `KIRI_APP_VERSION`        | Kiri version                                                                             |
+| `KIRI_VERBOSE`            | `1` → debug logs, and every event is mirrored to stderr                                  |
+| `KIRI_CONCURRENCY`        | Page download concurrency (default 4, max 16)                                            |
+| `KIRI_SETTINGS`           | JSON object of the source's settings → `ctx.settings`                                    |
+| `KIRI_CAPTURE_DIR`        | Capture plugins only: the captured pages for this run (§12)                              |
+| `KIRI_TEST_FETCH_ORIGINS` | Tests only, never set by Kiri: loopback fixture origins a capture plugin may reach (§12) |
+| `PLAYWRIGHT_*`, `TMPDIR`  | For the browser helper and temp files                                                    |
 
 ### Events (stdout, one JSON object per line)
 
@@ -132,6 +138,7 @@ The host passes an allowlist and strips its own secrets (`DATABASE_URL`,
 {"t":"chapter","slug":"chapter-12","title":"Chapter 12","number":12,"pageCount":18,"status":"completed"}
 {"t":"result","ok":true,"data":{…}}
 {"t":"error","ok":false,"code":"NEEDS_CREDENTIAL","message":"…","retryable":false,"hint":"…"}
+{"t":"error","ok":false,"code":"NEEDS_CAPTURE","message":"…","retryable":false,"hint":"…","details":{"url":"https://…/","kind":"chapter"}}
 ```
 
 - `hello` **must** be the first line; the host allows 15 s for it.
@@ -140,6 +147,10 @@ The host passes an allowlist and strips its own secrets (`DATABASE_URL`,
 - `status` is one of `pending | downloading | completed | failed`.
 - Unparseable stdout lines become `warn` logs on the host. stderr is free text
   and is tailed into the job log.
+- `error.details` is optional: a flat JSON object whose shape is fixed per
+  code. Only `NEEDS_CAPTURE` uses it today (`{ url, kind }`, §12). A `details`
+  whose JSON is longer than 4 096 characters is dropped; anything that is not a
+  plain object is ignored by the parser.
 
 ### Error codes and exit codes
 
@@ -155,6 +166,7 @@ The host passes an allowlist and strips its own secrets (`DATABASE_URL`,
 | `PARSE`            | The site's markup or JSON was not what the plugin expects           | false       | 1    |
 | `IO`               | Local filesystem failure                                            | true        | 1    |
 | `INTERNAL`         | Bug in the plugin or SDK                                            | false       | 1    |
+| `NEEDS_CAPTURE`    | A page on a capture host has not been captured yet (§12)            | false       | 8    |
 
 Other exit codes: **0** success, **2** usage (bad verb or missing option — the
 accompanying `error` event carries code `INTERNAL`, since the code set has no
@@ -385,7 +397,8 @@ for unit-testing your own hooks).
 A failing chapter does not abort the run: it is marked `failed` with
 `lastError`, the manifest is checkpointed and the next chapter starts. Only
 `NEEDS_CREDENTIAL`, `RATE_LIMITED`, `BLOCKED` and `CANCELLED` stop the whole
-sync, because continuing would only make things worse.
+sync, because continuing would only make things worse. `NEEDS_CAPTURE` from
+`listPages` is not a failure at all: see §12.
 
 ---
 
@@ -422,6 +435,10 @@ Defaults: 3 retries, 30 s timeout, 5 requests/second (token bucket), 0–250 ms
 jitter, exponential backoff from 500 ms capped at 30 s, `Retry-After` honoured
 up to 60 s. `Accept`, `Accept-Language`, `User-Agent` and `Cookie` are set for
 you. Override per plugin with `spec.http`.
+
+In capture mode (§12) `fetchText`/`fetchJson` on a capture host read the
+captured page instead, and every other request must go to a `fetchHosts`
+host.
 
 Status mapping: 404/410 → `NOT_FOUND` (no retry) · 401 → `NEEDS_CREDENTIAL` ·
 403/503 with a Cloudflare interstitial → `NEEDS_CREDENTIAL` · other 403 →
@@ -473,6 +490,7 @@ import {
   ioError,
   cancelled,
   internalError,
+  needsCapture, // ({ url, kind }) — ctx.http throws it for you in capture mode
 } from "@kiri/source-sdk";
 
 throw parseError("The chapter list markup changed");
@@ -529,6 +547,9 @@ await server.close();
 `runPlugin` spawns the plugin with a `KIRI_*`-free copy of the environment, so
 tests never inherit your shell. It returns `{ exitCode, signal, events, unparsed,
 stdout, stderr, hello, result, data, error, timedOut }`.
+
+Capture plugins add `withCaptures` (§12) for the pages the user would have
+opened; images and scripts still come from `startFixtureServer`.
 
 Test at least: `resolve` accepts your URL shapes and declines foreign ones;
 `discover` finds every chapter; `sync` produces the files and a complete
@@ -593,6 +614,12 @@ A plugin that needs more than this must vendor it itself, declare the
 `browser`/`subprocess` capabilities, and say so in its README. That is a choice
 its users make knowingly; it is not a default of the platform.
 
+**For a site that lets people's browsers through but challenges every
+automated client, capture mode (§12) is the supported answer**: the user
+browses the site normally, the Kiri extension forwards copies of the pages they
+opened, and the plugin parses those. Kiri never loads the protected pages
+itself, so nothing is bypassed.
+
 ---
 
 ## 11. Porting a Kiri V1 ripper
@@ -636,7 +663,147 @@ Expect the plugin to land at ~250–400 lines.
 
 ---
 
-## 12. Checklist
+## 12. Capture mode
+
+Some sites (Cloudflare in front of the HTML, a person-only check) let a
+person's browser straight through but turn away every automated client, and
+never issue a cookie the Cookie Bridge could forward. For those, Kiri does not
+load the pages at all: **the user browses the site in their own browser, and
+the Kiri extension forwards a copy of the pages they open.** The plugin parses
+those copies exactly as it would parse a page it fetched; everything else
+(images, scripts on unprotected hosts) is still fetched normally.
+
+The extension never browses on its own — no tabs, clicks, scrolling or
+prefetching. Kiri only learns what the user visited, so there are no
+unattended "new chapter" checks for these sites.
+
+### The descriptor block
+
+```jsonc
+{
+  "hosts": ["www.mangago.me", "mangago.me"],
+  "capabilities": ["network", "capture"],
+  "capture": {
+    "hosts": ["www.mangago.me", "mangago.me"],
+    "pages": [
+      { "kind": "series", "pattern": "^/read-manga/[^/]+/$" },
+      { "kind": "chapter", "pattern": "^/read-manga/[^/]+/.+/(pg-\\d+/)?$" },
+    ],
+    "normalize": {
+      "canonicalHost": "www.mangago.me",
+      "stripTrailingSegment": "/pg-\\d+/?$",
+      "trailingSlash": "add",
+      "stripQuery": true,
+    },
+    "fetchHosts": ["*.mangapicgallery.com"],
+  },
+}
+```
+
+| Field        | Rules                                                                                                                                                                                                                                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hosts`      | 1–20 exact hostnames (no wildcard, port, path or `_`; the last label must contain a letter, so no IP literals), each covered by the descriptor's `hosts`. Pages here are **only** read from captures; the SDK never sends a request to these hosts.                                                                                    |
+| `pages`      | 1–10 rules. `kind`: `series \| chapter`. `pattern`: a JavaScript regex (no flags) tested against the URL's path + query; ≤ 200 characters, must compile, no backreferences, no nested quantifiers such as `(a+)+`. Anchor it yourself (`^…$`). The extension sends a page only if a pattern matches.                                   |
+| `normalize`  | Optional. How a page URL becomes its capture key — see below.                                                                                                                                                                                                                                                                          |
+| `fetchHosts` | Optional, default none, at most 20. **The only hosts `ctx.http` may reach over the network** (`cdn.example.com` or `*.example.com`, one wildcard label, leftmost; `_` is allowed here because CDN hosts use it, but no IP literals). Captured HTML is attacker-influenced input, so URLs taken from it must not reach arbitrary hosts. |
+
+An invalid block fails every verb (`hello` included, so installation refuses
+it) with `INTERNAL`, exit 1.
+
+### URL normalisation
+
+The extension sends the raw `location.href`; Kiri normalises it on ingest and
+the SDK normalises again on lookup, with `normalizeCaptureUrl(url, normalize)`
+(exported by the SDK; Kiri's server runs a mirror against the same
+conformance fixture, `packages/source-sdk/test/fixtures/capture-normalize.json`).
+
+1. Always: lowercase the host and drop a trailing dot, drop the fragment and
+   any `user:pass@` (WHATWG `URL` rules otherwise: default port dropped, path
+   percent-encoded, case of path and query kept).
+2. `canonicalHost` — replace the hostname (must be one of `capture.hosts`).
+3. `stripTrailingSegment` — a regex removed from the **path** (same limits as
+   `pages`); an emptied path becomes `/`. The regex must carry its own anchor
+   and segment boundary: `"/pg-\\d+/?$"` with `trailingSlash: "add"`, not
+   `"pg-\\d+/?$"`, which would turn a series slug like `rpg-1` into `r`.
+4. `trailingSlash` — `add`, `strip` or `keep` (default).
+5. `stripQuery` — drop the query string (default `false`).
+
+Anything that is not an absolute `http(s)` URL normalises to `null`.
+
+### Runtime
+
+- Kiri passes `KIRI_CAPTURE_DIR` to `resolve`, `discover` and `sync`:
+  `index.json` (`[{ "url", "file", "capturedAt", "kind" }]`, `url` normalised,
+  `file` a bare file name) plus one `.html` file per page — only the captures
+  relevant to that run. The SDK reads only regular files (no symlinks), the
+  index up to 1 MB and each page up to 10 MB, and ignores index entries that
+  are malformed or not on a capture host.
+- `ctx.http.fetchText(url)` / `fetchJson(url)` on a capture host: look up the
+  normalised URL → return the captured HTML, no network. Not captured →
+  **`NEEDS_CAPTURE`** with `details: { url, kind }` (`url` normalised, `kind`
+  from the matching `pages` rule). A capture-host URL that matches no `pages`
+  rule can never be captured, so it is `INTERNAL` instead.
+- `fetchBuffer`/`fetchWithRetry` on a capture host → `INTERNAL` (binary
+  captures are not supported).
+- Any request to a host outside `fetchHosts` → `INTERNAL`, before touching the
+  network. Redirects are followed hop by hop and each hop is checked too.
+- `ctx.browser` is **not** covered by the allow-list; a capture plugin should
+  not point it at URLs taken from captured HTML.
+
+### The sync loop
+
+- A chapter whose `listPages` throws `NEEDS_CAPTURE` is **waiting for a
+  capture**, not failed: it keeps its status (normally `pending`), gets no
+  `downloading` event, does not trigger a manifest checkpoint, and does not
+  count towards `chaptersFailed` or `--limit`. The run carries on with the next
+  chapter.
+- The `result` of a capture plugin's `sync` gains `chaptersAwaitingCapture`
+  (how many chapters this run skipped for that reason; other plugins' results
+  are unchanged).
+- A missing **series** page — `NEEDS_CAPTURE` from `resolve` or
+  `listChapters` — fails the whole run with that code (exit 8): nothing can be
+  listed without it. The host shows it as a call to action, not an error.
+
+### Testing
+
+```js
+import { runPlugin, startFixtureServer, withCaptures } from "@kiri/source-sdk/testing";
+
+const server = await startFixtureServer("./fixture-site"); // images, scripts
+const captures = await withCaptures(
+  {
+    "https://www.mangago.me/read-manga/demo/": seriesHtml,
+    "https://www.mangago.me/read-manga/demo/mf/v01/c001/pg-1/": chapterHtml,
+  },
+  descriptor.capture, // optional: { normalize, pages } → normalised keys and kinds
+);
+
+const result = await runPlugin(entry, ["sync", seriesUrl, "--output", out], {
+  env: { MANGAGO_BASE: server.baseUrl, ...captures.env }, // { KIRI_CAPTURE_DIR }
+});
+await captures.add(nextChapterUrl, html); // e.g. between two syncs
+await captures.close();
+```
+
+**Test mode.** Besides `fetchHosts`, a capture plugin may reach the origins
+listed in `KIRI_TEST_FETCH_ORIGINS` (comma-separated, e.g.
+`http://127.0.0.1:53412`), matched on scheme + host + port. The value is used
+only if **every** entry is a loopback origin (`localhost`, `127.0.0.1`,
+`[::1]`) with an explicit port and nothing else; otherwise it is ignored
+entirely. You rarely set it yourself: `runPlugin` passes the origin of every
+`startFixtureServer` still open in the test process (and `server.env` holds it
+for other runners). `spec.hosts` plays no part in the allow-list. Kiri itself
+never passes this variable to a plugin.
+
+Test at least: `resolve` without a series capture exits 8 with `details`; a
+sync with only the series page leaves every chapter pending with
+`chaptersAwaitingCapture`; a captured chapter downloads under any URL spelling
+your `normalize` folds together; an image URL outside `fetchHosts` fails its
+chapter without a request.
+
+---
+
+## 13. Checklist
 
 - [ ] `kiri-plugin.json` at the root; `id` = directory name; `hosts` are tight.
 - [ ] `sdk` range matches the SDK you developed against.
@@ -650,3 +817,5 @@ Expect the plugin to land at ~250–400 lines.
 - [ ] Nothing but the SDK writes to stdout.
 - [ ] Tests cover `resolve`, `discover`, `sync`, re-sync and `verify`.
 - [ ] README states which capabilities the plugin needs and why.
+- [ ] Capture plugins: `capture.fetchHosts` is as tight as the site allows, and
+      the parser is tested on real DOM captures through `withCaptures`.

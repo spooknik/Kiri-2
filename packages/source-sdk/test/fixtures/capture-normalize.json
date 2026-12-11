@@ -1,0 +1,308 @@
+{
+  "description": "Conformance cases for normalizeCaptureUrl(input, options). The SDK (packages/source-sdk/src/capture.ts) and the Kiri server's mirror must both pass every case. expected null = not an absolute http(s) URL. A stripTrailingSegment rule must carry its own anchor and segment boundary (\"/pg-\\\\d+/?$\", not \"pg-\\\\d+/?$\").",
+  "cases": [
+    {
+      "name": "lowercases the host and drops the fragment",
+      "input": "HTTPS://WWW.Mangago.ME/read-manga/velvet_harbor/#top",
+      "options": {},
+      "expected": "https://www.mangago.me/read-manga/velvet_harbor/"
+    },
+    {
+      "name": "drops an empty fragment",
+      "input": "https://example.com/a/#",
+      "options": {},
+      "expected": "https://example.com/a/"
+    },
+    {
+      "name": "drops user info",
+      "input": "https://user:secret@example.com/a",
+      "options": {},
+      "expected": "https://example.com/a"
+    },
+    {
+      "name": "drops the default port, keeps another",
+      "input": "https://example.com:443/a",
+      "options": {},
+      "expected": "https://example.com/a"
+    },
+    {
+      "name": "keeps a non-default port",
+      "input": "http://Example.com:8080/a",
+      "options": {},
+      "expected": "http://example.com:8080/a"
+    },
+    {
+      "name": "keeps the query, unsorted, by default",
+      "input": "https://example.com/a/?b=2&a=1",
+      "options": {},
+      "expected": "https://example.com/a/?b=2&a=1"
+    },
+    {
+      "name": "percent-encodes the path like WHATWG URL",
+      "input": "https://example.com/a b/é",
+      "options": {},
+      "expected": "https://example.com/a%20b/%C3%A9"
+    },
+    {
+      "name": "punycodes an IDN host",
+      "input": "https://BÜCHER.example/",
+      "options": {},
+      "expected": "https://xn--bcher-kva.example/"
+    },
+    {
+      "name": "canonicalHost rewrites the hostname",
+      "input": "https://mangago.me/read-manga/velvet_harbor/",
+      "options": {
+        "canonicalHost": "www.mangago.me"
+      },
+      "expected": "https://www.mangago.me/read-manga/velvet_harbor/"
+    },
+    {
+      "name": "canonicalHost is lowercased and keeps the port",
+      "input": "http://example.com:8080/a",
+      "options": {
+        "canonicalHost": "WWW.Example.com"
+      },
+      "expected": "http://www.example.com:8080/a"
+    },
+    {
+      "name": "stripTrailingSegment removes pg-N/",
+      "input": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/pg-1/",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+/?$",
+        "trailingSlash": "add"
+      },
+      "expected": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/"
+    },
+    {
+      "name": "stripTrailingSegment removes pg-N without a slash",
+      "input": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/pg-12",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+/?$",
+        "trailingSlash": "add"
+      },
+      "expected": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/"
+    },
+    {
+      "name": "stripTrailingSegment leaves a non-matching path alone",
+      "input": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+/?$",
+        "trailingSlash": "add"
+      },
+      "expected": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/"
+    },
+    {
+      "name": "stripTrailingSegment applies to the path, not the query",
+      "input": "https://example.com/a/?p=pg-2",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+$"
+      },
+      "expected": "https://example.com/a/?p=pg-2"
+    },
+    {
+      "name": "an emptied path becomes /",
+      "input": "https://example.com/pg-2",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+$"
+      },
+      "expected": "https://example.com/"
+    },
+    {
+      "name": "trailingSlash add",
+      "input": "https://example.com/a/b",
+      "options": {
+        "trailingSlash": "add"
+      },
+      "expected": "https://example.com/a/b/"
+    },
+    {
+      "name": "trailingSlash add keeps an existing slash",
+      "input": "https://example.com/a/b/",
+      "options": {
+        "trailingSlash": "add"
+      },
+      "expected": "https://example.com/a/b/"
+    },
+    {
+      "name": "trailingSlash strip removes every trailing slash",
+      "input": "https://example.com/a/b///",
+      "options": {
+        "trailingSlash": "strip"
+      },
+      "expected": "https://example.com/a/b"
+    },
+    {
+      "name": "trailingSlash strip keeps the root",
+      "input": "https://example.com/",
+      "options": {
+        "trailingSlash": "strip"
+      },
+      "expected": "https://example.com/"
+    },
+    {
+      "name": "trailingSlash keep",
+      "input": "https://example.com/a/b",
+      "options": {
+        "trailingSlash": "keep"
+      },
+      "expected": "https://example.com/a/b"
+    },
+    {
+      "name": "stripQuery drops the query",
+      "input": "https://example.com/a/?page=2&x=1#frag",
+      "options": {
+        "stripQuery": true
+      },
+      "expected": "https://example.com/a/"
+    },
+    {
+      "name": "stripQuery false keeps the query",
+      "input": "https://example.com/a/?page=2",
+      "options": {
+        "stripQuery": false
+      },
+      "expected": "https://example.com/a/?page=2"
+    },
+    {
+      "name": "strip then add the trailing slash",
+      "input": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/pg-2",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+/?$",
+        "trailingSlash": "add"
+      },
+      "expected": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/"
+    },
+    {
+      "name": "the Mangago rule set, all together",
+      "input": "https://Mangago.me/read-manga/velvet_harbor/mf/v01/c001/pg-3/?ref=1#comments",
+      "options": {
+        "canonicalHost": "www.mangago.me",
+        "stripTrailingSegment": "/pg-\\d+/?$",
+        "trailingSlash": "add",
+        "stripQuery": true
+      },
+      "expected": "https://www.mangago.me/read-manga/velvet_harbor/mf/v01/c001/"
+    },
+    {
+      "name": "drops a trailing dot from the host",
+      "input": "https://Example.com./a",
+      "options": {},
+      "expected": "https://example.com/a"
+    },
+    {
+      "name": "keeps the case of path and query",
+      "input": "https://Example.com/Read/Manga?Q=A",
+      "options": {},
+      "expected": "https://example.com/Read/Manga?Q=A"
+    },
+    {
+      "name": "keeps an empty query marker by default",
+      "input": "https://example.com/a?",
+      "options": {},
+      "expected": "https://example.com/a?"
+    },
+    {
+      "name": "stripQuery drops an empty query marker",
+      "input": "https://example.com/a?",
+      "options": {
+        "stripQuery": true
+      },
+      "expected": "https://example.com/a"
+    },
+    {
+      "name": "drops the http default port",
+      "input": "http://example.com:80/a",
+      "options": {},
+      "expected": "http://example.com/a"
+    },
+    {
+      "name": "trailingSlash add goes before the query",
+      "input": "https://example.com/a?x=1",
+      "options": {
+        "trailingSlash": "add"
+      },
+      "expected": "https://example.com/a/?x=1"
+    },
+    {
+      "name": "trailingSlash strip leaves the query",
+      "input": "https://example.com/a/?x=1",
+      "options": {
+        "trailingSlash": "strip"
+      },
+      "expected": "https://example.com/a?x=1"
+    },
+    {
+      "name": "trailingSlash keep with a slash",
+      "input": "https://example.com/a/",
+      "options": {
+        "trailingSlash": "keep"
+      },
+      "expected": "https://example.com/a/"
+    },
+    {
+      "name": "an anchored rule leaves a slug ending in pg-N alone",
+      "input": "https://www.mangago.me/read-manga/rpg-1/",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+/?$",
+        "trailingSlash": "add"
+      },
+      "expected": "https://www.mangago.me/read-manga/rpg-1/"
+    },
+    {
+      "name": "an anchored rule still strips a real pg-N after such a slug",
+      "input": "https://www.mangago.me/read-manga/rpg-1/mf/v01/c001/pg-2/",
+      "options": {
+        "stripTrailingSegment": "/pg-\\d+/?$",
+        "trailingSlash": "add"
+      },
+      "expected": "https://www.mangago.me/read-manga/rpg-1/mf/v01/c001/"
+    },
+    {
+      "name": "an unanchored rule eats into the slug (why rules need a boundary)",
+      "input": "https://www.mangago.me/read-manga/rpg-1/",
+      "options": {
+        "stripTrailingSegment": "pg-\\d+/?$"
+      },
+      "expected": "https://www.mangago.me/read-manga/r"
+    },
+    {
+      "name": "not a URL",
+      "input": "not a url",
+      "options": {},
+      "expected": null
+    },
+    {
+      "name": "a relative path",
+      "input": "/read-manga/velvet_harbor/",
+      "options": {},
+      "expected": null
+    },
+    {
+      "name": "a non-http scheme",
+      "input": "ftp://example.com/a",
+      "options": {},
+      "expected": null
+    },
+    {
+      "name": "javascript:",
+      "input": "javascript:alert(1)",
+      "options": {
+        "canonicalHost": "www.mangago.me"
+      },
+      "expected": null
+    },
+    {
+      "name": "a protocol-relative URL",
+      "input": "//example.com/a",
+      "options": {},
+      "expected": null
+    },
+    {
+      "name": "the empty string",
+      "input": "",
+      "options": {},
+      "expected": null
+    }
+  ]
+}

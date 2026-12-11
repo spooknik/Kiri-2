@@ -61,7 +61,7 @@ export function mockCurrentUser(user: SessionUser | null): void {
 export async function resetDatabase(): Promise<void> {
   await prisma.$executeRawUnsafe(`
     TRUNCATE TABLE
-      "import_mapping", "audit_log", "notification", "plugin_credential", "job",
+      "import_mapping", "audit_log", "notification", "plugin_credential", "captured_page", "job",
       "note", "reading_position", "chapter_read", "page", "chapter", "source",
       "plugin", "library_entry", "series", "invite", "verification", "account",
       "session", "user", "app_setting"

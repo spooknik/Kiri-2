@@ -45,20 +45,18 @@ function normalizeInstanceUrl(raw) {
 
 // Ask for runtime host permission for the Kiri origin so the service worker
 // can fetch it without being blocked by CORS. Must run from a user gesture
-// (this function is only ever called from the save/test button handlers).
-async function ensureInstanceHostPermission(instanceUrl) {
+// (this function is only ever called from the save/test button handlers),
+// and is called directly — awaiting anything first can lose the gesture.
+// Already granted → it resolves true without prompting.
+function ensureInstanceHostPermission(instanceUrl) {
   const origin = `${new URL(instanceUrl).origin}/*`;
-  const has = await chrome.permissions.contains({ origins: [origin] });
-  if (has) {
-    return true;
-  }
   return chrome.permissions.request({ origins: [origin] });
 }
 
 async function renderHosts() {
   const status = await chrome.runtime.sendMessage({ type: "kiri-status" });
   hostsListEl.innerHTML = "";
-  if (!status || status.hosts.length === 0) {
+  if (!status || !Array.isArray(status.hosts) || status.hosts.length === 0) {
     const empty = document.createElement("p");
     empty.className = "hint";
     empty.textContent = "None yet — save an instance URL and token, then Test connection.";
@@ -70,7 +68,8 @@ async function renderHosts() {
     const row = document.createElement("div");
     row.className = "host-row";
     const label = document.createElement("span");
-    label.textContent = `${entry.host} (${entry.pluginName})`;
+    const uses = [entry.cookie && "cookies", entry.capture && "pages"].filter(Boolean).join(" + ");
+    label.textContent = `${entry.host} (${entry.pluginName} · ${uses})`;
     const state = document.createElement("span");
     state.textContent = granted.has(entry.host) ? "Granted" : "Not granted — use the popup";
     state.style.color = granted.has(entry.host) ? "var(--success)" : "var(--muted)";

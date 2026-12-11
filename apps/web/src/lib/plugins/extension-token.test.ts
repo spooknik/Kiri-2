@@ -1,5 +1,5 @@
 /**
- * The Cookie Bridge token: derived from APP_SECRET, stable per instance,
+ * The Browser Bridge token: derived from APP_SECRET, stable per instance,
  * compared in constant time, and read from either header the extension may
  * send.
  */

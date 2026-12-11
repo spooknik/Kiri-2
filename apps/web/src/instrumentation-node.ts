@@ -38,13 +38,17 @@ async function sweep(): Promise<void> {
       result.sessionsDeleted ||
       result.verificationsDeleted ||
       result.uploadsPurged ||
-      result.jobTmpDirsRemoved
+      result.jobTmpDirsRemoved ||
+      result.chapterCapturesDeleted ||
+      result.seriesCapturesDeleted
     ) {
       console.log(
         `[retention] purged ${result.notificationsPurged} notifications, ` +
           `expired ${result.invitesExpired} invites, deleted ${result.sessionsDeleted} sessions, ` +
-          `${result.verificationsDeleted} verifications, ${result.uploadsPurged} uploads ` +
-          `and ${result.jobTmpDirsRemoved} job scratch dirs in ${result.durationMs} ms`,
+          `${result.verificationsDeleted} verifications, ${result.uploadsPurged} uploads, ` +
+          `${result.jobTmpDirsRemoved} job scratch dirs and ` +
+          `${result.chapterCapturesDeleted + result.seriesCapturesDeleted} captured pages ` +
+          `in ${result.durationMs} ms`,
       );
     }
   } catch (error) {

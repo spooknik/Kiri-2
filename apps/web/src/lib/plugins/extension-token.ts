@@ -1,5 +1,5 @@
 /**
- * The Kiri Cookie Bridge token.
+ * The Kiri Browser Bridge token.
  *
  * The browser extension has no session — it is a background script POSTing
  * cookies from a machine that may never have signed in to Kiri in that tab. It

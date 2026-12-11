@@ -7,6 +7,8 @@
  * `session` / `verification` rows are dropped once past their own expiry
  * (better-auth only ignores them, it never deletes them).
  *
+ * Captured pages (capture mode) are pruned here too — see `purgeCaptures`.
+ *
  * Scheduled from src/instrumentation.ts today; Phase 2's job runner will take
  * this over as a periodic job. It never throws — a failed sweep must not take
  * the server down — and reports whatever it managed to delete.
@@ -14,6 +16,7 @@
 import { InviteStatus } from "@/generated/prisma/client";
 import { purgeOldJobTmpDirs } from "@/lib/jobs/tmp";
 import { purgeOldNotifications } from "@/lib/notifications";
+import { purgeCaptures } from "@/lib/plugins/captures";
 import { prisma } from "@/lib/prisma";
 import { getAppSettings } from "@/lib/settings";
 import { purgeExpiredUploads } from "@/lib/uploads/sessions";
@@ -29,6 +32,10 @@ export interface RetentionResult {
   uploadsPurged: number;
   /** `DATA_ROOT/tmp/jobs/*` directories a crashed worker left behind. */
   jobTmpDirsRemoved: number;
+  /** Chapter captures of completed chapters, or older than 30 days. */
+  chapterCapturesDeleted: number;
+  /** Series captures older than 90 days, or unused for a week. */
+  seriesCapturesDeleted: number;
   durationMs: number;
   /** Set when any step threw; earlier and later steps still run and report counts. */
   error: string | null;
@@ -44,6 +51,8 @@ export async function runRetention(): Promise<RetentionResult> {
     jobLogsCleared: 0,
     uploadsPurged: 0,
     jobTmpDirsRemoved: 0,
+    chapterCapturesDeleted: 0,
+    seriesCapturesDeleted: 0,
     durationMs: 0,
     error: null,
   };
@@ -102,6 +111,12 @@ export async function runRetention(): Promise<RetentionResult> {
       where: { expiresAt: { lt: now } },
     });
     result.verificationsDeleted = verifications.count;
+  });
+
+  await runStep("captures", async () => {
+    const purged = await purgeCaptures(now);
+    result.chapterCapturesDeleted = purged.chapterCapturesDeleted;
+    result.seriesCapturesDeleted = purged.seriesCapturesDeleted;
   });
 
   // Disk, not rows: run independently so a database blip never skips disk cleanup.

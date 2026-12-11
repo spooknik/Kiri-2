@@ -20,6 +20,9 @@ export const PROTOCOL_VERSION = 1 as const;
 /** Longest `log`/`error` message written to stdout; longer text is truncated. */
 export const MAX_MESSAGE_LENGTH = 8192;
 
+/** Longest serialised `error.details`; a larger object is dropped, not truncated. */
+export const MAX_DETAILS_LENGTH = 4096;
+
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
@@ -38,6 +41,7 @@ export const ERROR_CODES = [
   "IO",
   "CANCELLED",
   "INTERNAL",
+  "NEEDS_CAPTURE",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -58,6 +62,8 @@ export const EXIT_CODES = {
   RATE_LIMITED: 5,
   CANCELLED: 6,
   SDK_INCOMPATIBLE: 7,
+  /** A page on a capture host has not been captured yet (see capture mode). */
+  NEEDS_CAPTURE: 8,
 } as const;
 export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
 
@@ -115,6 +121,20 @@ export interface ErrorEvent {
   message: string;
   retryable: boolean;
   hint?: string;
+  /**
+   * Optional machine-readable context, a flat JSON object. Its shape is fixed
+   * per code; today only `NEEDS_CAPTURE` uses it ({@link NeedsCaptureDetails}).
+   * Dropped from the wire when its JSON exceeds {@link MAX_DETAILS_LENGTH}.
+   */
+  details?: Record<string, unknown>;
+}
+
+/** `details` of a `NEEDS_CAPTURE` error: the page the user has to open. */
+export interface NeedsCaptureDetails {
+  /** The page URL, already normalised with the plugin's `capture.normalize`. */
+  url: string;
+  /** Which `capture.pages` rule the URL matched. */
+  kind: "series" | "chapter";
 }
 
 export type PluginEvent =
@@ -149,13 +169,38 @@ function verboseEnabled(): boolean {
   return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 }
 
+/** `details` if it is a plain object whose JSON fits {@link MAX_DETAILS_LENGTH}. */
+function boundedDetails(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+  if (json === undefined || !json.startsWith("{") || json.length > MAX_DETAILS_LENGTH) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
+function shapeError(event: ErrorEvent): ErrorEvent {
+  const { details, ...rest } = event;
+  const bounded = boundedDetails(details);
+  return {
+    ...rest,
+    message: truncate(event.message),
+    ...(bounded === undefined ? {} : { details: bounded }),
+  };
+}
+
 /** Serialise an event to its wire form (one line, trailing newline included). */
 export function formatEventLine(event: PluginEvent): string {
   const shaped: PluginEvent =
     event.t === "log"
       ? { ...event, msg: truncate(event.msg) }
       : event.t === "error"
-        ? { ...event, message: truncate(event.message) }
+        ? shapeError(event)
         : event;
   // JSON.stringify escapes newlines, so one event can never become two lines.
   return `${JSON.stringify(shaped)}\n`;
@@ -280,6 +325,7 @@ export function parseEventLine(line: string): PluginEvent | null {
     case "error": {
       const code = record["code"];
       const hint = asString(record["hint"]);
+      const details = boundedDetails(record["details"]);
       return {
         t: "error",
         ok: false,
@@ -287,6 +333,7 @@ export function parseEventLine(line: string): PluginEvent | null {
         message: asString(record["message"]) ?? "Plugin failed",
         retryable: record["retryable"] === true,
         ...(hint === undefined ? {} : { hint }),
+        ...(details === undefined ? {} : { details }),
       };
     }
     default:

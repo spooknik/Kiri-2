@@ -11,7 +11,15 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Cookie, Link2, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  Cookie,
+  ExternalLink,
+  Globe,
+  Link2,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
 import { AppLink } from "@/components/shell/app-link";
 import { JobStatusStrip } from "@/components/jobs/job-status-strip";
 import { Badge, Button, Card, Skeleton, useToast } from "@/components/ui";
@@ -37,6 +45,12 @@ export interface SourceSectionProps {
   canEdit: boolean;
 }
 
+const AWAITING_PREVIEW_COUNT = 10;
+
+function isSafeHttpUrl(url: string | null | undefined): url is string {
+  return typeof url === "string" && /^https?:\/\//i.test(url);
+}
+
 function readOnlyStatusLine(data: SourceView): string {
   switch (data.status) {
     case "UNCONFIGURED":
@@ -44,11 +58,25 @@ function readOnlyStatusLine(data: SourceView): string {
     case "NEEDS_PLUGIN":
       return "Needs a plugin that isn't installed on this instance.";
     case "PENDING":
+      if (data.lastErrorCode === "NEEDS_CAPTURE") {
+        return "Waiting for this series page to be opened in a desktop browser with the Kiri Browser Bridge extension.";
+      }
+      if (data.capture?.syncScheduled) {
+        return "Page captured — sync starting shortly…";
+      }
       return "Sync queued…";
     case "RUNNING":
       return "Syncing…";
-    case "READY":
-      return data.lastSyncedAt ? `Synced ${formatRelativeTime(data.lastSyncedAt)}.` : "Connected.";
+    case "READY": {
+      const base = data.lastSyncedAt
+        ? `Synced ${formatRelativeTime(data.lastSyncedAt)}.`
+        : "Connected.";
+      if (data.capture && data.capture.awaitingCount > 0) {
+        const count = data.capture.awaitingCount;
+        return `${base} ${count} chapter${count === 1 ? "" : "s"} waiting for capture.`;
+      }
+      return base;
+    }
     case "FAILED":
       return data.lastError ?? "The last sync failed.";
     default:
@@ -70,6 +98,7 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
   const [configureOpen, setConfigureOpen] = useState(false);
   const [credentialOpen, setCredentialOpen] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
+  const [showAllAwaiting, setShowAllAwaiting] = useState(false);
 
   // Once a sync/verify job that was active finishes, the chapter list it
   // just wrote to is stale — refresh it. `useSource` itself only owns the
@@ -78,7 +107,11 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
   const wasActive = useRef(false);
   useEffect(() => {
     if (!data) return;
-    const active = data.status === "PENDING" || data.status === "RUNNING";
+    const active =
+      data.status === "RUNNING" ||
+      Boolean(data.activeJobId) ||
+      Boolean(data.capture?.syncScheduled) ||
+      (data.status === "PENDING" && data.lastErrorCode !== "NEEDS_CAPTURE");
     if (wasActive.current && !active) {
       void queryClient.invalidateQueries({ queryKey: contentQueryKeys.chapters(seriesId) });
     }
@@ -116,6 +149,18 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
   );
   const jobActive = jobs.some((job) => job.status === "QUEUED" || job.status === "RUNNING");
   const isAdmin = profile.data?.role === "admin";
+  const isCapture = Boolean(data.plugin?.capture);
+  const needsSeriesCapture = data.status === "PENDING" && data.lastErrorCode === "NEEDS_CAPTURE";
+  const siteName = data.plugin?.name ?? "site";
+  const seriesOpenUrl = isSafeHttpUrl(data.capture?.seriesUrl)
+    ? data.capture.seriesUrl
+    : isSafeHttpUrl(data.normalizedUrl)
+      ? data.normalizedUrl
+      : null;
+  const awaitingLinks = (data.capture?.awaiting ?? []).filter((item) => isSafeHttpUrl(item.url));
+  const visibleAwaiting = showAllAwaiting
+    ? awaitingLinks
+    : awaitingLinks.slice(0, AWAITING_PREVIEW_COUNT);
 
   function handleSync(kind: "sync" | "verify") {
     requestSync.mutate(
@@ -212,10 +257,62 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
         </div>
       ) : null}
 
-      {data.status === "PENDING" || data.status === "RUNNING" ? (
+      {needsSeriesCapture ? (
+        <div className="flex flex-col gap-3">
+          <div className="rounded-md border border-primary/30 bg-primary-light p-3 text-sm text-foreground">
+            <p className="flex items-center gap-1.5 font-medium text-primary">
+              <Globe className="h-4 w-4 shrink-0" aria-hidden="true" /> Open this series in your
+              browser
+            </p>
+            <p className="mt-1 text-xs text-muted">
+              {data.plugin?.name ?? "This site"} requires pages to be opened in a desktop browser
+              with the Kiri Browser Bridge extension installed. Open the series page once so Kiri
+              can read its chapter list. Mobile browsers aren&apos;t supported.
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {seriesOpenUrl ? (
+                <a
+                  href={seriesOpenUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-white hover:bg-primary/90"
+                >
+                  Open on {siteName} <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              ) : null}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => handleSync("sync")}
+                disabled={jobActive}
+                loading={requestSync.isPending && requestSync.variables?.kind === "sync"}
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" /> Sync now
+              </Button>
+              {isAdmin ? (
+                <Button href="/admin/plugins#extension-setup" variant="ghost" size="sm">
+                  Extension setup
+                </Button>
+              ) : (
+                <span className="text-xs text-muted">
+                  Ask an admin for Browser Bridge extension setup.
+                </span>
+              )}
+            </div>
+          </div>
+          {jobActive ? <JobStatusStrip jobs={jobs} /> : null}
+        </div>
+      ) : null}
+
+      {(data.status === "PENDING" && !needsSeriesCapture) || data.status === "RUNNING" ? (
         <div className="flex flex-col gap-2">
           <p className="text-xs text-muted">
-            {data.status === "PENDING" ? "Sync queued…" : "Syncing…"}
+            {data.status === "RUNNING"
+              ? "Syncing…"
+              : data.capture?.syncScheduled && !jobActive
+                ? "Page captured — sync starting shortly…"
+                : "Sync queued…"}
           </p>
           <JobStatusStrip jobs={jobs} />
         </div>
@@ -223,11 +320,32 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
 
       {data.status === "READY" ? (
         <div className="flex flex-col gap-3">
-          <p className="flex items-center gap-1.5 text-xs text-muted">
-            <ShieldCheck className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-            {data.plugin ? `${data.plugin.name} · ` : ""}
-            Synced {data.lastSyncedAt ? formatRelativeTime(data.lastSyncedAt) : "never"}
-          </p>
+          <div className="flex flex-col gap-1">
+            <p className="flex items-center gap-1.5 text-xs text-muted">
+              <ShieldCheck className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+              {data.plugin ? `${data.plugin.name} · ` : ""}
+              Synced {data.lastSyncedAt ? formatRelativeTime(data.lastSyncedAt) : "never"}
+            </p>
+            {isCapture && data.capture ? (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+                <span>
+                  {data.capture.seriesCapturedAt
+                    ? `Last captured: series page ${formatRelativeTime(data.capture.seriesCapturedAt)}`
+                    : "Series page not captured yet — open it in your desktop browser with the extension to check for new chapters."}
+                </span>
+                {seriesOpenUrl ? (
+                  <a
+                    href={seriesOpenUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                  >
+                    Open on {siteName} <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -250,15 +368,88 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
               Verify
             </Button>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-foreground">Auto-sync</span>
-            <AutoSyncSelect
-              mode={data.autoSyncMode}
-              intervalMinutes={data.autoSyncIntervalMinutes}
-              disabled={updateSource.isPending}
-              onChange={handleAutoSyncChange}
-            />
-          </div>
+          {isCapture ? (
+            <p className="text-xs text-muted">
+              Syncs automatically when you open pages in a desktop browser with the Browser Bridge
+              extension.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-foreground">Auto-sync</span>
+              <AutoSyncSelect
+                mode={data.autoSyncMode}
+                intervalMinutes={data.autoSyncIntervalMinutes}
+                disabled={updateSource.isPending}
+                onChange={handleAutoSyncChange}
+              />
+            </div>
+          )}
+          {isCapture &&
+          data.capture &&
+          (data.capture.capturedPendingCount > 0 || data.capture.syncScheduled) ? (
+            <p className="text-xs text-primary">
+              {data.capture.capturedPendingCount > 0
+                ? `${data.capture.capturedPendingCount} captured chapter${data.capture.capturedPendingCount === 1 ? "" : "s"} waiting for the next sync…`
+                : "New capture received — sync starting shortly…"}
+            </p>
+          ) : null}
+          {isCapture && data.capture && data.capture.awaitingCount > 0 ? (
+            <div className="flex flex-col gap-2 rounded-md border border-card-border bg-surface-2 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <Globe className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  {data.capture.awaitingCount} chapter
+                  {data.capture.awaitingCount === 1 ? "" : "s"} waiting for capture
+                </p>
+                {isAdmin ? (
+                  <AppLink
+                    href="/admin/plugins#extension-setup"
+                    className="text-xs text-primary hover:underline"
+                  >
+                    Extension setup
+                  </AppLink>
+                ) : null}
+              </div>
+              <p className="text-xs text-muted">
+                Open these links in a desktop browser with the Kiri Browser Bridge extension — Kiri
+                will download them automatically. Mobile browsers aren&apos;t supported.
+              </p>
+              {visibleAwaiting.length > 0 ? (
+                <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
+                  {visibleAwaiting.map((chapter) => (
+                    <li key={chapter.chapterId}>
+                      <a
+                        href={chapter.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        <span>
+                          {chapter.number !== null ? `Ch. ${chapter.number} · ` : ""}
+                          {chapter.title}
+                        </span>
+                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {awaitingLinks.length > AWAITING_PREVIEW_COUNT ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllAwaiting((prev) => !prev)}
+                  className="focus-ring self-start text-xs font-medium text-primary hover:underline"
+                >
+                  {showAllAwaiting ? "Show fewer" : `Show all ${awaitingLinks.length}`}
+                </button>
+              ) : null}
+              {data.capture.awaitingCount > data.capture.awaiting.length ? (
+                <p className="text-xs text-muted">
+                  Showing the first {data.capture.awaiting.length} waiting chapters.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {data.plugin?.needsCookie ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2 px-3 py-2 text-xs text-muted">
               <span className="flex items-center gap-1.5">
@@ -318,19 +509,19 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
               </p>
               <p className="mt-1 text-xs text-warning">
                 Paste a cookie captured after solving the site&apos;s challenge in your browser, or
-                use the Kiri Cookie Bridge extension.
+                use the Kiri Browser Bridge extension.
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
                 <Button type="button" size="sm" onClick={() => setCredentialOpen(true)}>
                   Paste cookie
                 </Button>
                 {isAdmin ? (
-                  <Button href="/admin/plugins" variant="secondary" size="sm">
-                    Use the Cookie Bridge extension
+                  <Button href="/admin/plugins#extension-setup" variant="secondary" size="sm">
+                    Use the Browser Bridge extension
                   </Button>
                 ) : (
                   <span className="flex items-center text-xs text-warning">
-                    Ask an admin to set up the Cookie Bridge extension.
+                    Ask an admin to set up the Browser Bridge extension.
                   </span>
                 )}
               </div>

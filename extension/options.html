@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Kiri Cookie Bridge — Options</title>
+    <title>Kiri Browser Bridge — Options</title>
     <link rel="stylesheet" href="theme.css" />
     <style>
       body {
@@ -65,21 +65,25 @@
       </span>
       <div>
         <div class="brand-title">Kiri</div>
-        <div class="brand-sub">Cookie Bridge</div>
+        <div class="brand-sub">Browser Bridge</div>
       </div>
     </div>
 
     <p class="intro hint">
-      This extension asks your Kiri instance which sites its installed plugins need cookies for,
-      then — once you grant it access to a site from the toolbar popup — sends that site's cookies
-      and User-Agent to Kiri automatically, so cookie-gated syncs work without pasting a cookie by
-      hand.
+      This extension asks your Kiri instance which sites its installed plugins need your browser
+      for. Once you grant it access to a site from the toolbar popup, it sends that site's cookies
+      and User-Agent to Kiri, so cookie-gated syncs work without pasting a cookie by hand. For sites
+      that only let people's browsers in, it also sends Kiri a copy of the series and chapter pages
+      you open there. It never opens or browses pages by itself.
     </p>
 
     <div class="card">
       <label for="instanceUrl">Kiri instance URL</label>
-      <input id="instanceUrl" type="url" placeholder="http://192.168.1.50:3000" />
-      <div class="hint">The address you open Kiri at — no trailing slash needed.</div>
+      <input id="instanceUrl" type="url" placeholder="https://kiri.example.com" />
+      <div class="hint">
+        The address you open Kiri at — no trailing slash needed. Must be <code>https://</code>;
+        <code>http://</code> is allowed only for <code>localhost</code>.
+      </div>
 
       <label for="token">Extension token</label>
       <input id="token" type="password" placeholder="Paste the token from Admin → Plugins" />

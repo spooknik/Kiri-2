@@ -4,6 +4,34 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.10 (2026-12-11)
+
+### Sync Progress & Notifications
+
+- **Sync progress shows counts**: the job strip now reads
+  "Chapter 3 of 66 · page 12/30" with a percentage, and the bar fills across
+  the whole sync instead of restarting each chapter. Early phases ("Looking up
+  the series…", "Finding chapters…", "Waiting to start…") show an
+  indeterminate bar. The admin jobs list uses the same display and names the
+  series.
+- **One notification per sync**: followers get a single
+  "Series: N new chapters" notification linking to the series, instead of one
+  per chapter; the person who started the sync gets only that summary.
+- **Notifications stacked by series**, newest on top, with an
+  "N more from this series" toggle; opening a stack marks it all read.
+- **In-progress syncs in the notification panel**, with a pulsing dot on the
+  bell while a job is running.
+- Moved the Members card under the progress card on the series page.
+
+### Capture Mode & Plugins
+
+- The Browser Bridge extension token no longer reveals `PRIVATE` series titles
+  through the captures endpoint or `/pending`.
+- Adult plugins are skipped by URL resolve and configure for users without
+  **Show adult content**; the resolve cache is partitioned by that setting.
+- Fixed a follow-up sync race and capture directory permissions; debounced
+  capture syncs are flushed on shutdown.
+
 ## 2.0.0-alpha.9 (2026-12-11)
 
 ### Capture Mode

@@ -4,6 +4,25 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.8 (2026-12-11)
+
+### Capture Mode & UI
+
+- **Assisted chapter capture (Extension v2.2.0 + Server)**: added
+  `GET /api/plugins/captures/pending?url=…` so the Kiri Browser Bridge popup
+  shows how many chapters of the current series are waiting to be captured, with
+  both a single-step **Open next** button and a user-started **Auto-capture**
+  batch runner (5 / 10 / 25 / 50 / up to 100 chapters) that steps through the
+  current tab with a 3.5–6.5 s randomized pause, toolbar badge progress, and
+  immediate stop on Cloudflare challenges, errors, tab close, or navigating
+  away.
+- **Snappier capture syncs**: reduced the capture-sync batching debounce from
+  30 s to 10 s.
+- **Cleaner job status banners**: updated `JobStatusStrip` to hide
+  `NEEDS_CAPTURE` failures (already shown as a call to action in the Source
+  card) and hide superseded older failed jobs once a newer job of the same kind
+  queues, runs, or succeeds.
+
 ## 2.0.0-alpha.7 (2026-12-11)
 
 ### Capture Mode (SDK, Server, Browser Bridge Extension & UI)

@@ -4,6 +4,38 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.7 (2026-12-11)
+
+### Capture Mode (SDK, Server, Browser Bridge Extension & UI)
+
+- **Browser capture mode**: added end-to-end support for plugins whose sites
+  block automated clients while allowing desktop browsers through. Users browse
+  normally in desktop Chrome with the Kiri Browser Bridge extension, which
+  forwards matching series/chapter HTML to Kiri while the server continues to
+  fetch images normally.
+- **SDK (`@kiri/source-sdk`)**: added the descriptor `capture` block (`hosts`,
+  `pages`, `normalize`, and network `fetchHosts` allow-list), `NEEDS_CAPTURE`
+  error code (exit 8) with `{ url, kind }` details, read-only
+  `KIRI_CAPTURE_DIR` backing for `ctx.http.fetchText`, `chaptersAwaitingCapture`
+  sync reporting, `withCaptures` test helper, and `docs/PLUGINS.md`
+  documentation.
+- **Server & database**: added `CapturedPage` migration (`0003_captured_pages`)
+  with gzip + AES-256-GCM encryption at rest, `POST /api/plugins/captures`
+  (token-first auth, streaming size cap, rate limit, Cloudflare challenge
+  rejection, per-plugin storage cap), extended `GET /api/plugins/hosts`,
+  debounced & follow-up sync wiring, read-only sandbox `captureDir`, `resolve`
+  capture handling + cache eviction, auto-sync skip for capture plugins, and
+  capture retention pruning.
+- **Extension 2.1.0 ("Kiri Browser Bridge")**: added `scripting` and
+  `webNavigation` capture-on-load for granted capture origins (`https://<host>/*`),
+  challenge-page filtering, session dedupe/cooldown, per-site auto-send toggle,
+  and a manual **Send this page** button.
+- **UI**: added capture states in the series Source section (call-to-action for
+  `NEEDS_CAPTURE`, last-captured timestamp, plain links for chapters waiting for
+  capture, live debounce polling), browser-capture guidance with **Check again**
+  in Add Series and Connect Source, and the `"Needs your browser"` badge +
+  Browser Bridge setup card in Admin → Plugins.
+
 ## 2.0.0-alpha.6 (2026-12-10)
 
 ### Plugins

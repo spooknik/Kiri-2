@@ -7,6 +7,8 @@ import { useCancelJob } from "@/hooks/use-jobs";
 import { cn } from "@/lib/cn";
 import type { JobView } from "@/lib/contracts/content";
 import { JOB_KIND_LABELS } from "./job-labels";
+import { JobProgressBar } from "./job-progress-bar";
+import { summarizeJobProgress } from "./job-progress";
 
 export interface JobStatusStripProps {
   /** Usually a series' jobs from `useSeriesJobs`, already flattened. */
@@ -113,9 +115,8 @@ function JobStatusRow({
     );
   }
 
-  const { current, total, message } = job.progress;
-  const percent =
-    total && total > 0 ? Math.min(100, Math.round(((current ?? 0) / total) * 100)) : null;
+  const { message } = job.progress;
+  const { percent, detail } = summarizeJobProgress(job.progress, job.status);
 
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-card-border bg-surface-2 px-3 py-2 text-xs">
@@ -124,18 +125,15 @@ function JobStatusRow({
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           {JOB_KIND_LABELS[job.kind]}
         </span>
+        <span className="ml-auto flex items-center gap-2">
+          {percent !== null ? <span className="tabular-nums text-muted">{percent}%</span> : null}
+        </span>
         <Button type="button" variant="ghost" size="sm" onClick={onCancel} loading={cancelling}>
           Cancel
         </Button>
       </div>
-      {percent !== null ? (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-card-border">
-          <div
-            className="h-full rounded-full bg-primary transition-all"
-            style={{ width: `${percent}%` }}
-          />
-        </div>
-      ) : null}
+      <JobProgressBar percent={percent} label={`${JOB_KIND_LABELS[job.kind]} progress`} />
+      {detail ? <p className="tabular-nums text-muted">{detail}</p> : null}
       {message ? <p className="text-muted">{message}</p> : null}
     </div>
   );

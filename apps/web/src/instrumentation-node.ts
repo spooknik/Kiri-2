@@ -132,6 +132,11 @@ export function registerNode(): void {
     void import("@/lib/plugins/auto-sync")
       .then(({ stopAutoSyncScheduler }) => stopAutoSyncScheduler())
       .catch(() => undefined);
+    // Debounced capture syncs become QUEUED rows the next start picks up,
+    // rather than timers that die with the process.
+    void import("@/lib/plugins/captures")
+      .then(({ flushCaptureSyncs }) => flushCaptureSyncs({ trigger: false }))
+      .catch(() => undefined);
     void import("@/lib/jobs/runner")
       .then(({ stopJobRunner }) => stopJobRunner({ abortActive: true }))
       .catch(() => undefined);

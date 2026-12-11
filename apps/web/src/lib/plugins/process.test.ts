@@ -394,6 +394,40 @@ describe("spawnPlugin", () => {
     });
   });
 
+  it("lets a sandboxed plugin read KIRI_CAPTURE_DIR but never write to it", async () => {
+    const captureDir = mkdtempSync(path.join(tmpdir(), "kiri-capture-ro-"));
+    const scratch = path.join(root, "capture-ro-scratch");
+    mkdirSync(scratch, { recursive: true });
+    try {
+      writeFileSync(path.join(captureDir, "index.json"), "[]");
+      const plugin = fixture(
+        "capture-ro",
+        `import { readFileSync, writeFileSync } from "node:fs";
+         ${HELLO.replace("PLUGIN", '"capture-ro"')}
+         const dir = process.env.KIRI_CAPTURE_DIR;
+         const read = readFileSync(dir + "/index.json", "utf8");
+         let writeError = null;
+         try { writeFileSync(dir + "/planted.html", "x"); } catch (error) { writeError = error.code; }
+         process.stdout.write(JSON.stringify({t:"result",ok:true,data:{read,writeError}})+"\\n");`,
+      );
+
+      const run = await spawnPlugin({
+        plugin,
+        verb: "sync",
+        tmpDir: scratch,
+        sdkDir: scratch,
+        sandbox: "on",
+        captureDir,
+        env: { KIRI_CAPTURE_DIR: captureDir },
+      });
+
+      expect(run.sandboxed).toBe(true);
+      expect(run.result).toEqual({ read: "[]", writeError: "ERR_ACCESS_DENIED" });
+    } finally {
+      rmSync(captureDir, { recursive: true, force: true });
+    }
+  });
+
   it("kills a plugin that never says hello", async () => {
     const plugin = fixture("silent-plugin", `setTimeout(() => {}, 60_000);`);
 

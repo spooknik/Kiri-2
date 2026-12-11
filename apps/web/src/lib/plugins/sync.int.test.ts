@@ -306,7 +306,7 @@ describe("binding a source and syncing it", () => {
     expect(source.lastError).toBeNull();
   });
 
-  it("notifies everyone tracking the series about new chapters, once", async () => {
+  it("sends one notification per run, not one per chapter", async () => {
     const owner = await createTestUser();
     const reader = await createTestUser();
     const stranger = await createTestUser();
@@ -317,15 +317,23 @@ describe("binding a source and syncing it", () => {
 
     await bindAndSync(owner, seriesId);
 
+    // The other tracker gets a single summary of the 3 chapters…
     const newChapter = await prisma.notification.findMany({ where: { type: "NEW_CHAPTER" } });
-    expect(newChapter).toHaveLength(6); // 3 chapters x 2 trackers
+    expect(newChapter).toHaveLength(1);
+    expect(newChapter[0]).toMatchObject({
+      userId: reader.id,
+      seriesId,
+      link: `/series/${seriesId}`,
+    });
+    expect(newChapter[0]?.title).toContain("3 new chapters");
     expect(newChapter.some((row) => row.userId === stranger.id)).toBe(false);
-    expect(new Set(newChapter.map((row) => row.dedupeKey)).size).toBe(3);
 
-    // A manual sync also tells the person who asked for it.
-    expect(
-      await prisma.notification.count({ where: { type: "SYNC_COMPLETED", userId: owner.id } }),
-    ).toBe(1);
+    // …and the person who asked for the manual sync gets only its summary.
+    const done = await prisma.notification.findMany({
+      where: { type: "SYNC_COMPLETED", userId: owner.id },
+    });
+    expect(done).toHaveLength(1);
+    expect(done[0]?.message).toContain("3 new chapters are ready to read");
   });
 
   it("says nothing on a second sync that finds nothing new", async () => {

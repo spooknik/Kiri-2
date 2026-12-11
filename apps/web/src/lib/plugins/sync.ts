@@ -299,13 +299,7 @@ async function runWithCaptures(ctx: JobContext, input: RunInput): Promise<SyncRe
 
   /* 4. Failures ----------------------------------------------------------- */
   if (run.error) {
-    await handleFailure(
-      ctx,
-      source.id,
-      config,
-      run.error,
-      run.error.code === "NEEDS_CAPTURE" ? followUp : undefined,
-    );
+    await handleFailure(ctx, source.id, config, run.error, followUp);
   }
 
   /* 5. Ingest ------------------------------------------------------------- */
@@ -315,6 +309,7 @@ async function runWithCaptures(ctx: JobContext, input: RunInput): Promise<SyncRe
   } catch (error) {
     if (error instanceof ManifestError) {
       await failSource(source.id, "MANIFEST_MISSING", error.message);
+      await followUp();
       throw new JobFailure(
         "MANIFEST_MISSING",
         `${plugin.row.name} finished without writing a manifest: ${error.message}`,
@@ -350,19 +345,26 @@ async function runWithCaptures(ctx: JobContext, input: RunInput): Promise<SyncRe
   }
 
   /* 6. Notifications ------------------------------------------------------ */
-  await notifyNewChapters(config.seriesId, ingest);
-  if (!config.autoSync && ctx.job.requestedById) {
+  // One notification per run, never one per chapter. The person who asked
+  // for a manual run gets the "finished" summary instead of a NEW_CHAPTER
+  // on top of it.
+  const requester = !config.autoSync ? ctx.job.requestedById : null;
+  const seriesTitle = await notifyNewChapters(config.seriesId, ingest, requester);
+  if (requester) {
     const awaiting =
       chaptersAwaitingCapture && chaptersAwaitingCapture > 0
         ? ` ${chaptersAwaitingCapture} chapter(s) are waiting for you to open them in your browser.`
         : "";
+    const newCount = ingest.newlyCompleted.length;
     await createNotifications({
-      userIds: [ctx.job.requestedById],
+      userIds: [requester],
       type: "SYNC_COMPLETED",
-      title: verify ? "Verify finished" : "Sync finished",
+      title: `${seriesTitle ?? "Series"}: ${verify ? "verify" : "sync"} finished`,
       message:
-        (ingest.newlyCompleted.length > 0
-          ? `${ingest.newlyCompleted.length} new chapter(s) are ready to read.`
+        (newCount > 0
+          ? `${newCount} new ${newCount === 1 ? "chapter is" : "chapters are"} ready to read` +
+            withRange(ingest.newlyCompleted) +
+            "."
           : "No new chapters this time.") + awaiting,
       link: `/series/${config.seriesId}`,
       seriesId: config.seriesId,
@@ -401,6 +403,12 @@ async function forwardEvent(ctx: JobContext, event: PluginEvent): Promise<void> 
         current: event.current,
         total: event.total,
         ...(event.chapterSlug === undefined ? {} : { chapterSlug: event.chapterSlug }),
+        // `page` events reuse current/total for the pages of one chapter; the
+        // chapter counter rides along separately (the runner merges updates,
+        // so it survives until the next chapter) and the UI can say "3 of 66".
+        ...(event.phase === "chapter" || event.phase === "verify"
+          ? { chapterCurrent: event.current, chapterTotal: event.total }
+          : {}),
       });
       return;
     case "log":
@@ -427,7 +435,7 @@ async function handleFailure(
   sourceId: string,
   config: SyncJobConfig,
   failure: PluginFailure,
-  onNeedsCaptureFollowUp?: () => Promise<boolean>,
+  followUp: () => Promise<boolean> = async () => false,
 ): Promise<never> {
   const message = failure.hint ? `${failure.message} — ${failure.hint}` : failure.message;
 
@@ -447,7 +455,7 @@ async function handleFailure(
       .catch(() => undefined);
     // Queue the follow-up only after the source state is written, so a newly
     // claimed follow-up job can never be overwritten with PENDING/NEEDS_CAPTURE.
-    if (onNeedsCaptureFollowUp) await onNeedsCaptureFollowUp();
+    await followUp();
     throw new JobFailure("NEEDS_CAPTURE", message, { retryable: false });
   }
 
@@ -461,6 +469,10 @@ async function handleFailure(
     throw new JobFailure("CANCELLED", message, { retryable: false });
   }
   await failSource(sourceId, failure.code, message);
+  // Capture mode: whatever went wrong, pages that arrived during the run get
+  // their sync (after the source state is written, as above). A cancelled run
+  // gets none: the user asked it to stop.
+  await followUp();
 
   if (failure.code === "NEEDS_CREDENTIAL") {
     const series = await prisma.series.findUnique({
@@ -502,27 +514,58 @@ async function handleFailure(
   });
 }
 
-/** NEW_CHAPTER for everyone with this series in their library. */
-async function notifyNewChapters(seriesId: string, ingest: IngestResult): Promise<void> {
-  if (ingest.newlyCompleted.length === 0) return;
+/** "chapters 1–66" / "chapter 5" when the new chapters are numbered, else null. */
+export function describeChapterRange(chapters: IngestResult["newlyCompleted"]): string | null {
+  const numbers = chapters.map((chapter) => chapter.number).filter((n): n is number => n !== null);
+  if (numbers.length === 0) return null;
+  const min = Math.min(...numbers);
+  const max = Math.max(...numbers);
+  return min === max ? `chapter ${min}` : `chapters ${min}–${max}`;
+}
 
-  const [series, trackers] = await Promise.all([
-    prisma.series.findUnique({ where: { id: seriesId }, select: { title: true } }),
-    prisma.libraryEntry.findMany({ where: { seriesId }, select: { userId: true } }),
-  ]);
-  if (!series || trackers.length === 0) return;
+function withRange(chapters: IngestResult["newlyCompleted"]): string {
+  const range = describeChapterRange(chapters);
+  return range ? ` (${range})` : "";
+}
 
-  const userIds = trackers.map((entry) => entry.userId);
-  for (const chapter of ingest.newlyCompleted) {
-    const label = chapter.number === null ? chapter.title : `Chapter ${chapter.number}`;
-    await createNotifications({
-      userIds,
-      type: "NEW_CHAPTER",
-      title: `${series.title}: ${label}`,
-      message: chapter.title,
-      link: `/read?series=${seriesId}&chapter=${chapter.chapterId}`,
-      seriesId,
-      dedupeKey: `new-chapter:${chapter.chapterId}`,
-    });
-  }
+/**
+ * One NEW_CHAPTER per run for everyone with this series in their library
+ * (minus `excludeUserId`, who gets the sync summary instead). A first sync
+ * that pulls 66 chapters is one notification, not 66. Returns the series
+ * title so the caller need not look it up again.
+ */
+async function notifyNewChapters(
+  seriesId: string,
+  ingest: IngestResult,
+  excludeUserId: string | null,
+): Promise<string | null> {
+  const series = await prisma.series.findUnique({
+    where: { id: seriesId },
+    select: { title: true },
+  });
+  const chapters = ingest.newlyCompleted;
+  const first = chapters[0];
+  if (!series || !first) return series?.title ?? null;
+
+  const trackers = await prisma.libraryEntry.findMany({
+    where: { seriesId, ...(excludeUserId ? { userId: { not: excludeUserId } } : {}) },
+    select: { userId: true },
+  });
+  if (trackers.length === 0) return series.title;
+
+  const single = chapters.length === 1;
+  const label = first.number === null ? first.title : `Chapter ${first.number}`;
+  await createNotifications({
+    userIds: trackers.map((entry) => entry.userId),
+    type: "NEW_CHAPTER",
+    title: single
+      ? `${series.title}: ${label}`
+      : `${series.title}: ${chapters.length} new chapters`,
+    message: single ? first.title : `Ready to read${withRange(chapters)}.`,
+    link: single ? `/read?series=${seriesId}&chapter=${first.chapterId}` : `/series/${seriesId}`,
+    seriesId,
+    // A chapter completes once, so its id also names the run that completed it.
+    dedupeKey: `new-chapter:${first.chapterId}`,
+  });
+  return series.title;
 }

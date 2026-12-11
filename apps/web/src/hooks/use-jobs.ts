@@ -84,6 +84,22 @@ export function useSeriesJobs(
   return useJobs({ seriesId });
 }
 
+const ACTIVE_FILTER: JobsFilter = { status: "active" };
+
+/**
+ * QUEUED/RUNNING jobs the user can see (their own, plus jobs on series they
+ * can view) — the "In progress" list in the notification center. Polls fast
+ * while anything runs, slowly otherwise.
+ */
+export function useActiveJobs(): { jobs: JobView[]; isLoading: boolean } {
+  const query = useJobs(ACTIVE_FILTER);
+  const jobs =
+    query.data?.pages
+      .flatMap((page) => page.items)
+      .filter((job) => job.status === "QUEUED" || job.status === "RUNNING") ?? [];
+  return { jobs, isLoading: query.isLoading };
+}
+
 /** GET /api/jobs/:id — polls while QUEUED or RUNNING until terminal. */
 export function useJob(id: string | null): UseQueryResult<JobView, ApiClientError> {
   const isOnline = useOnlineStatus();

@@ -34,7 +34,7 @@ import {
   useUpdateSource,
 } from "@/hooks/use-source";
 import { contentQueryKeys } from "@/lib/content-query-keys";
-import type { AutoSyncMode, SourceView } from "@/lib/contracts/plugins";
+import type { AutoSyncMode, SourceCaptureView, SourceView } from "@/lib/contracts/plugins";
 import { formatRelativeTime } from "@/lib/format";
 import { AutoSyncSelect } from "./auto-sync-select";
 import { ConfigureSourceDialog } from "./configure-source-dialog";
@@ -84,6 +84,111 @@ function readOnlyStatusLine(data: SourceView): string {
   }
 }
 
+/** Capture mode: when the series page was last captured, plus a link to open it. */
+function CaptureSummary({
+  capture,
+  siteName,
+  seriesOpenUrl,
+}: {
+  capture: SourceCaptureView;
+  siteName: string;
+  seriesOpenUrl: string | null;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+      <span>
+        {capture.seriesCapturedAt
+          ? `Last captured: series page ${formatRelativeTime(capture.seriesCapturedAt)}`
+          : "Series page not captured yet — open it in your desktop browser with the extension to check for new chapters."}
+      </span>
+      {seriesOpenUrl ? (
+        <a
+          href={seriesOpenUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+        >
+          Open on {siteName} <ExternalLink className="h-3 w-3" aria-hidden="true" />
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Capture mode: "N chapters waiting for capture" as plain links the user
+ * clicks through (docs/CAPTURE-MODE.md §3 — nothing opens tabs by itself).
+ */
+function AwaitingCaptureList({
+  capture,
+  isAdmin,
+}: {
+  capture: SourceCaptureView;
+  isAdmin: boolean;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  if (capture.awaitingCount === 0) return null;
+  const links = capture.awaiting.filter((item) => isSafeHttpUrl(item.url));
+  const visible = showAll ? links : links.slice(0, AWAITING_PREVIEW_COUNT);
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-card-border bg-surface-2 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+          <Globe className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          {capture.awaitingCount} chapter
+          {capture.awaitingCount === 1 ? "" : "s"} waiting for capture
+        </p>
+        {isAdmin ? (
+          <AppLink
+            href="/admin/plugins#extension-setup"
+            className="text-xs text-primary hover:underline"
+          >
+            Extension setup
+          </AppLink>
+        ) : null}
+      </div>
+      <p className="text-xs text-muted">
+        Open these links in a desktop browser with the Kiri Browser Bridge extension — Kiri will
+        download them automatically. Mobile browsers aren&apos;t supported.
+      </p>
+      {visible.length > 0 ? (
+        <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
+          {visible.map((chapter) => (
+            <li key={chapter.chapterId}>
+              <a
+                href={chapter.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                <span>
+                  {chapter.number !== null ? `Ch. ${chapter.number} · ` : ""}
+                  {chapter.title}
+                </span>
+                <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {links.length > AWAITING_PREVIEW_COUNT ? (
+        <button
+          type="button"
+          onClick={() => setShowAll((prev) => !prev)}
+          className="focus-ring self-start text-xs font-medium text-primary hover:underline"
+        >
+          {showAll ? "Show fewer" : `Show all ${links.length}`}
+        </button>
+      ) : null}
+      {capture.awaitingCount > capture.awaiting.length ? (
+        <p className="text-xs text-muted">
+          Showing the first {capture.awaiting.length} waiting chapters.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -98,7 +203,6 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
   const [configureOpen, setConfigureOpen] = useState(false);
   const [credentialOpen, setCredentialOpen] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
-  const [showAllAwaiting, setShowAllAwaiting] = useState(false);
 
   // Once a sync/verify job that was active finishes, the chapter list it
   // just wrote to is stale — refresh it. `useSource` itself only owns the
@@ -136,10 +240,18 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
   }
 
   if (!canEdit) {
+    // Anyone can help capture: the waiting chapters stay plain links here too.
+    // Capture detail fields (last captured, pending counts) may be null for
+    // viewers who can't edit, so only the list is shown.
     return (
-      <Card className="p-4">
-        <h2 className="text-sm font-semibold text-foreground">Source</h2>
-        <p className="mt-1 text-xs text-muted">{readOnlyStatusLine(data)}</p>
+      <Card className="flex flex-col gap-3 p-4">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">Source</h2>
+          <p className="mt-1 text-xs text-muted">{readOnlyStatusLine(data)}</p>
+        </div>
+        {data.plugin?.capture && data.capture ? (
+          <AwaitingCaptureList capture={data.capture} isAdmin={profile.data?.role === "admin"} />
+        ) : null}
       </Card>
     );
   }
@@ -157,10 +269,8 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
     : isSafeHttpUrl(data.normalizedUrl)
       ? data.normalizedUrl
       : null;
-  const awaitingLinks = (data.capture?.awaiting ?? []).filter((item) => isSafeHttpUrl(item.url));
-  const visibleAwaiting = showAllAwaiting
-    ? awaitingLinks
-    : awaitingLinks.slice(0, AWAITING_PREVIEW_COUNT);
+  // Defensive: capture detail fields may be omitted (null) for some viewers.
+  const capturedPendingCount = data.capture?.capturedPendingCount ?? 0;
 
   function handleSync(kind: "sync" | "verify") {
     requestSync.mutate(
@@ -327,23 +437,11 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
               Synced {data.lastSyncedAt ? formatRelativeTime(data.lastSyncedAt) : "never"}
             </p>
             {isCapture && data.capture ? (
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-                <span>
-                  {data.capture.seriesCapturedAt
-                    ? `Last captured: series page ${formatRelativeTime(data.capture.seriesCapturedAt)}`
-                    : "Series page not captured yet — open it in your desktop browser with the extension to check for new chapters."}
-                </span>
-                {seriesOpenUrl ? (
-                  <a
-                    href={seriesOpenUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                  >
-                    Open on {siteName} <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                ) : null}
-              </div>
+              <CaptureSummary
+                capture={data.capture}
+                siteName={siteName}
+                seriesOpenUrl={seriesOpenUrl}
+              />
             ) : null}
           </div>
           <div className="flex flex-wrap gap-2">
@@ -384,71 +482,15 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
               />
             </div>
           )}
-          {isCapture &&
-          data.capture &&
-          (data.capture.capturedPendingCount > 0 || data.capture.syncScheduled) ? (
+          {isCapture && (capturedPendingCount > 0 || data.capture?.syncScheduled) ? (
             <p className="text-xs text-primary">
-              {data.capture.capturedPendingCount > 0
-                ? `${data.capture.capturedPendingCount} captured chapter${data.capture.capturedPendingCount === 1 ? "" : "s"} waiting for the next sync…`
+              {capturedPendingCount > 0
+                ? `${capturedPendingCount} captured chapter${capturedPendingCount === 1 ? "" : "s"} waiting for the next sync…`
                 : "New capture received — sync starting shortly…"}
             </p>
           ) : null}
-          {isCapture && data.capture && data.capture.awaitingCount > 0 ? (
-            <div className="flex flex-col gap-2 rounded-md border border-card-border bg-surface-2 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <Globe className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                  {data.capture.awaitingCount} chapter
-                  {data.capture.awaitingCount === 1 ? "" : "s"} waiting for capture
-                </p>
-                {isAdmin ? (
-                  <AppLink
-                    href="/admin/plugins#extension-setup"
-                    className="text-xs text-primary hover:underline"
-                  >
-                    Extension setup
-                  </AppLink>
-                ) : null}
-              </div>
-              <p className="text-xs text-muted">
-                Open these links in a desktop browser with the Kiri Browser Bridge extension — Kiri
-                will download them automatically. Mobile browsers aren&apos;t supported.
-              </p>
-              {visibleAwaiting.length > 0 ? (
-                <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
-                  {visibleAwaiting.map((chapter) => (
-                    <li key={chapter.chapterId}>
-                      <a
-                        href={chapter.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-primary hover:underline"
-                      >
-                        <span>
-                          {chapter.number !== null ? `Ch. ${chapter.number} · ` : ""}
-                          {chapter.title}
-                        </span>
-                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              {awaitingLinks.length > AWAITING_PREVIEW_COUNT ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAllAwaiting((prev) => !prev)}
-                  className="focus-ring self-start text-xs font-medium text-primary hover:underline"
-                >
-                  {showAllAwaiting ? "Show fewer" : `Show all ${awaitingLinks.length}`}
-                </button>
-              ) : null}
-              {data.capture.awaitingCount > data.capture.awaiting.length ? (
-                <p className="text-xs text-muted">
-                  Showing the first {data.capture.awaiting.length} waiting chapters.
-                </p>
-              ) : null}
-            </div>
+          {isCapture && data.capture ? (
+            <AwaitingCaptureList capture={data.capture} isAdmin={isAdmin} />
           ) : null}
           {data.plugin?.needsCookie ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2 px-3 py-2 text-xs text-muted">
@@ -538,6 +580,16 @@ export function SourceSection({ seriesId, canEdit }: SourceSectionProps) {
           >
             <RefreshCw className="h-4 w-4" aria-hidden="true" /> Retry sync
           </Button>
+          {isCapture && data.capture ? (
+            <>
+              <CaptureSummary
+                capture={data.capture}
+                siteName={siteName}
+                seriesOpenUrl={seriesOpenUrl}
+              />
+              <AwaitingCaptureList capture={data.capture} isAdmin={isAdmin} />
+            </>
+          ) : null}
         </div>
       ) : null}
 

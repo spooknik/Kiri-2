@@ -14,8 +14,9 @@
 import type { Prisma, Source } from "@/generated/prisma/client";
 import { ApiError, badRequest, conflict, notFound } from "@/lib/api";
 import type { SessionUser } from "@/lib/auth/types";
-import { assertCanEditSeries, assertCanViewSeries } from "@/lib/authz";
+import { assertCanEditSeries, assertCanViewSeries, canEditSeries } from "@/lib/authz";
 import type {
+  SourceCaptureView,
   SourceView,
   configureSourceSchema,
   sourceCredentialSchema,
@@ -82,16 +83,30 @@ export async function activeSourceJobId(seriesId: string): Promise<string | null
   return job?.id ?? null;
 }
 
-async function buildView(seriesId: string, source: SourceWithPlugin | null): Promise<SourceView> {
+/**
+ * Capture-mode state for someone who may view but not edit the series: the
+ * chapters still waiting for their page stay (any reader can open one in their
+ * browser and help), but when and how much the editors captured does not.
+ */
+function redactCaptureView(view: SourceCaptureView): SourceCaptureView {
+  return { ...view, seriesCapturedAt: null, capturedPendingCount: 0, syncScheduled: false };
+}
+
+async function buildView(
+  seriesId: string,
+  source: SourceWithPlugin | null,
+  canEdit: boolean,
+): Promise<SourceView> {
   const settings = await readGlobalPluginSettings();
   const capturePlugin = source?.plugin ? capturePluginOf(source.plugin) : null;
-  const [activeJobId, credentialCount, capture] = await Promise.all([
+  const [activeJobId, credentialCount, captureView] = await Promise.all([
     activeSourceJobId(seriesId),
     source?.pluginId
       ? prisma.pluginCredential.count({ where: { pluginId: source.pluginId } })
       : Promise.resolve(0),
     source && capturePlugin ? sourceCaptureView(source, capturePlugin) : Promise.resolve(null),
   ]);
+  const capture = captureView && !canEdit ? redactCaptureView(captureView) : captureView;
   return toSourceView({
     capture,
     seriesId,
@@ -112,8 +127,8 @@ async function loadSource(seriesId: string): Promise<SourceWithPlugin | null> {
 
 /** GET /api/series/:id/source */
 export async function getSourceView(user: SessionUser, seriesId: string): Promise<SourceView> {
-  await loadSeries(seriesId, user, "view");
-  return buildView(seriesId, await loadSource(seriesId));
+  const series = await loadSeries(seriesId, user, "view");
+  return buildView(seriesId, await loadSource(seriesId), canEditSeries(user, series));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -148,7 +163,8 @@ export async function configureSource(
 ): Promise<SourceView> {
   await loadSeries(seriesId, user, "edit");
 
-  const resolved = await resolveUrl(input.url);
+  // Adult plugins only for users with showAdult (as in resolveSourceUrl).
+  const resolved = await resolveUrl(input.url, { showAdult: user.showAdult });
   if (resolved.needsCapture) {
     // Capture mode: the plugin cannot read the page until the user has opened
     // it in their browser with the Browser Bridge extension.
@@ -212,7 +228,7 @@ export async function configureSource(
     throw error;
   });
 
-  return buildView(seriesId, await loadSource(seriesId));
+  return buildView(seriesId, await loadSource(seriesId), true);
 }
 
 /** PATCH /api/series/:id/source — auto-sync knobs and plugin settings. */
@@ -240,7 +256,7 @@ export async function updateSource(
   }
 
   await prisma.source.update({ where: { seriesId }, data });
-  return buildView(seriesId, await loadSource(seriesId));
+  return buildView(seriesId, await loadSource(seriesId), true);
 }
 
 /**
@@ -280,7 +296,7 @@ export async function setSeriesCredential(
       ...(existing.lastErrorCode === "NEEDS_CREDENTIAL" ? { lastErrorCode: null } : {}),
     },
   });
-  return buildView(seriesId, await loadSource(seriesId));
+  return buildView(seriesId, await loadSource(seriesId), true);
 }
 
 /** DELETE /api/series/:id/source/credential */
@@ -296,7 +312,7 @@ export async function clearSeriesCredential(
     where: { seriesId },
     data: { cookieEnc: null, userAgent: null, cookieUpdatedAt: null },
   });
-  return buildView(seriesId, await loadSource(seriesId));
+  return buildView(seriesId, await loadSource(seriesId), true);
 }
 
 /* -------------------------------------------------------------------------- */

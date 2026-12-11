@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  decryptBytes,
   decryptSecret,
+  encryptBytes,
   encryptSecret,
   isEncryptedWithCurrentKey,
   randomToken,
@@ -107,6 +109,40 @@ describe("encryptSecret / decryptSecret", () => {
     const reEncrypted = encryptSecret("survives rotation");
     expect(reEncrypted.subarray(1, 5).equals(envelope.subarray(1, 5))).toBe(false);
     expect(decryptSecret(reEncrypted)).toBe("survives rotation");
+  });
+});
+
+describe("encryptBytes / decryptBytes", () => {
+  it("round-trips arbitrary bytes, including zeros and an empty buffer", () => {
+    const bytes = Buffer.from([0, 1, 2, 0xff, 0, 0x80]);
+    expect(decryptBytes(encryptBytes(bytes))?.equals(bytes)).toBe(true);
+    expect(decryptBytes(encryptBytes(new Uint8Array(0)))?.length).toBe(0);
+  });
+
+  it("shares the envelope with encryptSecret", () => {
+    expect(decryptBytes(encryptSecret("héllo"))?.toString("utf8")).toBe("héllo");
+    expect(decryptSecret(encryptBytes(Buffer.from("héllo", "utf8")))).toBe("héllo");
+  });
+
+  it("returns null when tampered with or under an unknown secret", () => {
+    const envelope = encryptBytes(Buffer.from("payload"));
+    const tampered = Buffer.from(envelope);
+    tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0x01;
+    expect(decryptBytes(tampered)).toBeNull();
+    useSecrets(SECRET_B);
+    expect(decryptBytes(envelope)).toBeNull();
+  });
+
+  it("decrypts with APP_SECRET_PREVIOUS after rotation, and re-encrypts under the new key", () => {
+    const envelope = encryptBytes(Buffer.from("captured page"));
+    useSecrets(SECRET_B, SECRET_A);
+    expect(decryptBytes(envelope)?.toString()).toBe("captured page");
+    expect(isEncryptedWithCurrentKey(envelope)).toBe(false);
+    const resealed = encryptBytes(Buffer.from("captured page"));
+    expect(isEncryptedWithCurrentKey(resealed)).toBe(true);
+    useSecrets(SECRET_B);
+    expect(decryptBytes(envelope)).toBeNull();
+    expect(decryptBytes(resealed)?.toString()).toBe("captured page");
   });
 });
 

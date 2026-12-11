@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { useActiveJobs } from "@/hooks/use-jobs";
 import { getUnreadCount, useNotifications } from "@/hooks/use-notifications";
 import { NotificationCenter } from "./notification-center";
 
@@ -20,6 +21,11 @@ export function NotificationBell() {
   const { data } = useNotifications();
   const unreadCount = getUnreadCount(data);
   const badgeLabel = unreadCount > 99 ? "99+" : String(unreadCount);
+  const { jobs: activeJobs } = useActiveJobs();
+  const working = activeJobs.length > 0;
+  const ariaLabel =
+    (unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications") +
+    (working ? `, ${activeJobs.length} in progress` : "");
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -47,13 +53,19 @@ export function NotificationBell() {
     <div ref={containerRef} className="relative shrink-0">
       <button
         type="button"
-        aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications"}
+        aria-label={ariaLabel}
         aria-haspopup="true"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         className="focus-ring relative flex h-11 w-11 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-foreground"
       >
         <Bell className="h-5 w-5" aria-hidden="true" />
+        {working ? (
+          <span
+            aria-hidden="true"
+            className="absolute bottom-2 right-2 h-2 w-2 animate-pulse rounded-full bg-primary ring-2 ring-card"
+          />
+        ) : null}
         {unreadCount > 0 ? (
           <span
             aria-hidden="true"

@@ -9,14 +9,17 @@
 import type { Job, Prisma } from "@/generated/prisma/client";
 import type { JobKind, JobProgress, JobStatus, JobView } from "@/lib/contracts/content";
 
-/** `include` that fills `JobView.requestedBy` in one query. */
+/** `include` that fills `JobView.requestedBy` and `seriesTitle` in one query. */
 export const jobInclude = {
   requestedBy: { select: { id: true, displayName: true } },
+  series: { select: { title: true } },
 } satisfies Prisma.JobInclude;
 
 /** A job row loaded with {@link jobInclude}. */
 export interface JobRow extends Job {
   requestedBy: { id: string; displayName: string } | null;
+  /** Optional so rows loaded without the series join still serialise. */
+  series?: { title: string } | null;
 }
 
 /** Progress JSON is written by us, but a hand-edited row must not crash a list. */
@@ -29,6 +32,8 @@ export function toJobProgress(value: Prisma.JsonValue | null | undefined): JobPr
   if (typeof raw.total === "number") progress.total = raw.total;
   if (typeof raw.message === "string") progress.message = raw.message;
   if (typeof raw.chapterSlug === "string") progress.chapterSlug = raw.chapterSlug;
+  if (typeof raw.chapterCurrent === "number") progress.chapterCurrent = raw.chapterCurrent;
+  if (typeof raw.chapterTotal === "number") progress.chapterTotal = raw.chapterTotal;
   return progress;
 }
 
@@ -44,6 +49,7 @@ export function toJobView(row: JobRow): JobView {
     kind: row.kind as JobKind,
     status: row.status as JobStatus,
     seriesId: row.seriesId,
+    seriesTitle: row.series?.title ?? null,
     sourceId: row.sourceId,
     pluginId: row.pluginId,
     requestedBy: row.requestedBy

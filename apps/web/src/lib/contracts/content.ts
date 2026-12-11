@@ -207,6 +207,12 @@ export interface JobProgress {
   total?: number;
   message?: string;
   chapterSlug?: string;
+  /**
+   * Source syncs: which chapter of how many the run is on. Kept apart from
+   * `current`/`total`, which the per-page progress of that chapter reuses.
+   */
+  chapterCurrent?: number;
+  chapterTotal?: number;
 }
 
 export interface JobView {
@@ -214,6 +220,8 @@ export interface JobView {
   kind: JobKind;
   status: JobStatus;
   seriesId: string | null;
+  /** Title of `seriesId`, for lists that are not already on the series page. */
+  seriesTitle: string | null;
   sourceId: string | null;
   pluginId: string | null;
   requestedBy: UserRef | null;

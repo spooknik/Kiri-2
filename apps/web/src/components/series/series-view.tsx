@@ -149,13 +149,13 @@ export function SeriesView({ id }: SeriesViewProps) {
         <TrackSeriesCard seriesId={series.id} />
       )}
 
-      <ChaptersSection seriesId={series.id} />
-
-      <SeriesExtras seriesId={series.id} canEdit={series.canEdit} />
-
       {series.visibility === "SHARED" && series.members.length > 0 ? (
         <MembersCard members={series.members} />
       ) : null}
+
+      <ChaptersSection seriesId={series.id} />
+
+      <SeriesExtras seriesId={series.id} canEdit={series.canEdit} />
 
       {series.canEdit ? (
         <Card className="flex flex-col gap-2 border-danger/30 p-4">

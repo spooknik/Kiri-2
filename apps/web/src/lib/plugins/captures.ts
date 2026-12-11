@@ -42,7 +42,7 @@ import {
   type ExtensionPendingCapturesResponse,
   type SourceCaptureView,
 } from "@/lib/contracts/plugins";
-import { decryptBytes, encryptBytes } from "@/lib/crypto";
+import { decryptBytes, encryptBytes, isEncryptedWithCurrentKey } from "@/lib/crypto";
 import { enqueueJob } from "@/lib/jobs/queue";
 import { triggerJobProcessing } from "@/lib/jobs/runner";
 import {
@@ -156,14 +156,28 @@ export interface CaptureMatchTarget {
   sourceId: string;
   seriesId: string;
   seriesTitle: string;
+  /**
+   * The series is SHARED. The extension token is instance-wide, not a user, so
+   * only a shared series may be named or listed in an answer to it; a PRIVATE
+   * one (creator-only, admins included) is synced but never revealed.
+   */
+  shared: boolean;
   /** The source can be synced (it has a URL). */
   syncable: boolean;
+}
+
+/** The first SHARED target, the only kind an extension answer may describe. */
+export function firstSharedTarget(
+  targets: readonly CaptureMatchTarget[],
+): CaptureMatchTarget | null {
+  return targets.find((target) => target.shared) ?? null;
 }
 
 /**
  * The sources a captured page belongs to: by `Source.normalizedUrl` for a
  * series page, by `Chapter.sourceUrl` for a chapter page — always within the
- * plugin's own sources, and with both sides normalised.
+ * plugin's own sources, and with both sides normalised. Oldest series first,
+ * so "the" match an answer names is stable.
  */
 export async function matchCapture(
   plugin: CapturePlugin,
@@ -174,11 +188,12 @@ export async function matchCapture(
   if (kind === "series") {
     const sources = await prisma.source.findMany({
       where: { pluginId: plugin.id, normalizedUrl: { not: null } },
+      orderBy: [{ series: { createdAt: "asc" } }, { id: "asc" }],
       select: {
         id: true,
         seriesId: true,
         normalizedUrl: true,
-        series: { select: { title: true } },
+        series: { select: { title: true, visibility: true } },
       },
     });
     for (const source of sources) {
@@ -189,6 +204,7 @@ export async function matchCapture(
         sourceId: source.id,
         seriesId: source.seriesId,
         seriesTitle: source.series.title,
+        shared: source.series.visibility === "SHARED",
         syncable: true,
       });
     }
@@ -197,20 +213,29 @@ export async function matchCapture(
 
   const chapters = await prisma.chapter.findMany({
     where: { sourceUrl: { not: null }, series: { source: { is: { pluginId: plugin.id } } } },
+    orderBy: [{ series: { createdAt: "asc" } }, { seriesId: "asc" }, { sortIndex: "asc" }],
     select: {
       sourceUrl: true,
       seriesId: true,
-      series: { select: { title: true, source: { select: { id: true, normalizedUrl: true } } } },
+      series: {
+        select: {
+          title: true,
+          visibility: true,
+          source: { select: { id: true, normalizedUrl: true } },
+        },
+      },
     },
   });
   for (const chapter of chapters) {
     const source = chapter.series.source;
     if (!source || !chapter.sourceUrl) continue;
     if (captureKeyFor(chapter.sourceUrl, plugin.config) !== key) continue;
+    if (targets.has(source.id)) continue;
     targets.set(source.id, {
       sourceId: source.id,
       seriesId: chapter.seriesId,
       seriesTitle: chapter.series.title,
+      shared: chapter.series.visibility === "SHARED",
       syncable: source.normalizedUrl !== null,
     });
   }
@@ -279,7 +304,7 @@ export function cancelCaptureSyncFor(sourceId: string): void {
   pending.delete(sourceId);
 }
 
-async function fireCaptureSync(sourceId: string): Promise<boolean> {
+async function fireCaptureSync(sourceId: string, trigger = true): Promise<boolean> {
   const pending = pendingSyncs();
   const entry = pending.get(sourceId);
   if (!entry) return false;
@@ -316,15 +341,19 @@ async function fireCaptureSync(sourceId: string): Promise<boolean> {
     }
     return false;
   } finally {
-    triggerJobProcessing();
+    if (trigger) triggerJobProcessing();
   }
 }
 
-/** Fire every waiting capture sync now (tests, graceful shutdown). Returns how many queued. */
-export async function flushCaptureSyncs(): Promise<number> {
+/**
+ * Fire every waiting capture sync now. Returns how many were queued. Graceful
+ * shutdown passes `trigger: false`: the jobs are written as QUEUED rows for
+ * the next start to pick up, without waking a runner that is stopping.
+ */
+export async function flushCaptureSyncs(options: { trigger?: boolean } = {}): Promise<number> {
   let queued = 0;
   for (const sourceId of [...pendingSyncs().keys()]) {
-    if (await fireCaptureSync(sourceId)) queued += 1;
+    if (await fireCaptureSync(sourceId, options.trigger ?? true)) queued += 1;
   }
   return queued;
 }
@@ -408,11 +437,18 @@ export async function ingestCapture(
   const sha256 = sha256OfHtml(input.html);
   const existing = await prisma.capturedPage.findUnique({
     where: { pluginId_url: { pluginId: plugin.id, url: key } },
-    select: { sha256: true },
+    select: { sha256: true, htmlEnc: true },
   });
+  // Same page, but sealed under a retired APP_SECRET (or unreadable): no run
+  // could use it, so this copy replaces it.
+  const unchanged =
+    existing !== null &&
+    existing.sha256 === sha256 &&
+    isEncryptedWithCurrentKey(existing.htmlEnc) &&
+    openHtml(existing.htmlEnc) !== null;
 
   let stored = false;
-  if (existing?.sha256 !== sha256) {
+  if (!unchanged) {
     if ((await storedBytes(plugin.id, key)) + bytes > CAPTURE_PLUGIN_BYTE_CAP) {
       return { ok: false, reason: "storage-full" };
     }
@@ -457,7 +493,7 @@ export async function ingestCapture(
     kind,
     stored,
     matched: targets.length > 0 ? kind : null,
-    seriesTitle: targets[0]?.seriesTitle ?? null,
+    seriesTitle: firstSharedTarget(targets)?.seriesTitle ?? null,
     queued,
   };
 }
@@ -512,7 +548,8 @@ export async function writeCaptureDir(
   pluginId: string,
   keys: readonly string[],
 ): Promise<CaptureSnapshot> {
-  await mkdir(dir, { recursive: true });
+  // Private to Kiri's own user: the pages are decrypted copies.
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   const entries = new Map<string, Date>();
   const seen = new Map<string, Date>();
   const index: { url: string; file: string; capturedAt: string; kind: string }[] = [];
@@ -555,13 +592,16 @@ export async function writeCaptureDir(
         indexFull = true;
         break;
       }
-      await writeFile(path.join(dir, file), html, "utf8");
+      await writeFile(path.join(dir, file), html, { encoding: "utf8", mode: 0o600 });
       index.push(entry);
       indexBytes += entryBytes;
       entries.set(row.url, row.updatedAt);
     }
   }
-  await writeFile(path.join(dir, "index.json"), JSON.stringify(index), "utf8");
+  await writeFile(path.join(dir, "index.json"), JSON.stringify(index), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
   return { dir, entries, seen };
 }
 
@@ -593,7 +633,11 @@ export async function needsFollowUpSync(
 /**
  * Queue the one follow-up sync a run asks for at its end. Built by hand rather
  * than through `enqueueJob`, whose one-active-job rule would refuse it: the
- * run asking is itself still RUNNING. Skipped when a sync is already queued.
+ * run asking is itself still RUNNING (`enqueueJob` does nothing else — no
+ * lease, no trigger — that this skips). Under a per-source advisory lock, so
+ * two runs ending together cannot both add one; an already QUEUED sync (which
+ * reads every capture when it starts) supersedes it. Nothing is queued for a
+ * source that is gone or whose plugin is no longer ENABLED.
  */
 export async function queueFollowUpSync(target: {
   seriesId: string;
@@ -603,31 +647,43 @@ export async function queueFollowUpSync(target: {
   // A follow-up job (queued now or already waiting) supersedes any earlier
   // debounce timer for this source.
   cancelCaptureSyncFor(target.sourceId);
-  const queued = await prisma.job.findFirst({
-    where: {
-      sourceId: target.sourceId,
-      kind: { in: ["SOURCE_SYNC", "SOURCE_VERIFY"] },
-      status: "QUEUED",
-    },
-    select: { id: true },
-  });
-  if (queued) return false;
-  await prisma.job.create({
-    data: {
-      kind: "SOURCE_SYNC",
-      status: "QUEUED",
-      seriesId: target.seriesId,
-      sourceId: target.sourceId,
-      pluginId: target.pluginId,
-      configJson: {
+  const created = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`kiri:capture-follow-up:${target.sourceId}`}))`;
+    const source = await tx.source.findUnique({
+      where: { id: target.sourceId },
+      select: { pluginId: true, normalizedUrl: true, plugin: { select: { status: true } } },
+    });
+    if (
+      !source?.normalizedUrl ||
+      source.pluginId !== target.pluginId ||
+      source.plugin?.status !== "ENABLED"
+    ) {
+      return false;
+    }
+    const queued = await tx.job.findFirst({
+      where: { sourceId: target.sourceId, kind: "SOURCE_SYNC", status: "QUEUED" },
+      select: { id: true },
+    });
+    if (queued) return false;
+    await tx.job.create({
+      data: {
+        kind: "SOURCE_SYNC",
+        status: "QUEUED",
         seriesId: target.seriesId,
         sourceId: target.sourceId,
-        kind: "sync",
-        autoSync: true,
+        pluginId: target.pluginId,
+        configJson: {
+          seriesId: target.seriesId,
+          sourceId: target.sourceId,
+          kind: "sync",
+          autoSync: true,
+        },
       },
-    },
+    });
+    return true;
   });
-  return true;
+  if (created) triggerJobProcessing();
+  return created;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -705,8 +761,8 @@ export async function pendingCapturesForUrl(url: string): Promise<PendingCapture
       : (matchCapturePage(url, plugin.config.pages) ?? matchCapturePage(key, plugin.config.pages));
   if (key === null || kind === null) return { ok: false, reason: "not-a-capture-page" };
 
-  const targets = await matchCapture(plugin, key, kind);
-  const target = targets[0];
+  // Instance-wide token: never describe a PRIVATE series (see CaptureMatchTarget).
+  const target = firstSharedTarget(await matchCapture(plugin, key, kind));
   if (!target) {
     return {
       ok: true,
@@ -837,8 +893,12 @@ export async function purgeCaptures(now: Date = new Date()): Promise<CapturePurg
     const plugin = row ? capturePluginOf(row) : null;
     if (!plugin) {
       // The plugin dropped its capture block: nothing will ever read these.
-      const orphaned = await prisma.capturedPage.deleteMany({ where: { pluginId } });
-      result.chapterCapturesDeleted += orphaned.count;
+      const chapters = await prisma.capturedPage.deleteMany({
+        where: { pluginId, kind: "chapter" },
+      });
+      const series = await prisma.capturedPage.deleteMany({ where: { pluginId } });
+      result.chapterCapturesDeleted += chapters.count;
+      result.seriesCapturesDeleted += series.count;
       continue;
     }
 

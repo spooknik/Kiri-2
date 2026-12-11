@@ -494,7 +494,7 @@ import {
 } from "@kiri/source-sdk";
 
 throw parseError("The chapter list markup changed");
-throw needsCredential("Login wall", { hint: "Sign in and use the Kiri Cookie Bridge extension." });
+throw needsCredential("Login wall", { hint: "Sign in and use the Kiri Browser Bridge extension." });
 throw new PluginError("BLOCKED", "Region locked", { retryable: false, hint: "…" });
 ```
 
@@ -607,7 +607,7 @@ It deliberately does **not** provide, and will not accept contributions of:
 A Cloudflare interstitial is _detected_ (title "Just a moment", the
 `cf-mitigated` header, the challenge-platform script) and reported as
 `NEEDS_CREDENTIAL` with a hint, so Kiri can ask the user for a `cf_clearance`
-cookie and matching User-Agent — captured by hand or by the Kiri Cookie Bridge
+cookie and matching User-Agent — captured by hand or by the Kiri Browser Bridge
 extension. That cookie then arrives as `KIRI_COOKIE`/`KIRI_USER_AGENT`.
 
 A plugin that needs more than this must vendor it itself, declare the
@@ -667,7 +667,7 @@ Expect the plugin to land at ~250–400 lines.
 
 Some sites (Cloudflare in front of the HTML, a person-only check) let a
 person's browser straight through but turn away every automated client, and
-never issue a cookie the Cookie Bridge could forward. For those, Kiri does not
+never issue a cookie the Browser Bridge could forward. For those, Kiri does not
 load the pages at all: **the user browses the site in their own browser, and
 the Kiri extension forwards a copy of the pages they open.** The plugin parses
 those copies exactly as it would parse a page it fetched; everything else

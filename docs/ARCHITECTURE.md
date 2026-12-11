@@ -18,7 +18,7 @@ apps/web/                 Next.js app, package "kiri" (standalone output,
 packages/source-sdk/      @kiri/source-sdk — the plugin SDK (built to dist/,
                            packed into the image at /app/sdk/<version>/)
 packages/source-template/ example plugin on the SDK; also the e2e fixture site
-extension/                Kiri Cookie Bridge (MV3 browser extension)
+extension/                Kiri Browser Bridge (MV3 browser extension)
 docker/                   Dockerfile, compose files, entrypoint
 docs/                     this file, DEPLOY.md, PLUGINS.md, MIGRATING_FROM_V1.md
 ```
@@ -213,9 +213,12 @@ then install, then a sandboxed run per sync:
    [`docs/PLUGINS.md`](PLUGINS.md).
 6. **Credentials**: cookies are encrypted at rest (AES-256-GCM, keyed from
    `APP_SECRET` via HKDF; a decrypt failure surfaces as `NEEDS_CREDENTIAL`,
-   never throws). The Kiri Cookie Bridge browser extension (`extension/`)
+   never throws). The Kiri Browser Bridge browser extension (`extension/`)
    captures cookies for a plugin's `cookie`-capability hosts and posts them
-   to `/api/plugins/credentials`, guarded by a token shown at Admin → Plugins.
+   to `/api/plugins/credentials`, and for capture-mode plugins forwards the
+   series/chapter pages the user opens to `/api/plugins/captures`
+   ([`docs/CAPTURE-MODE.md`](CAPTURE-MODE.md)) — both guarded by a token shown
+   at Admin → Plugins.
 
 ## Offline / PWA
 

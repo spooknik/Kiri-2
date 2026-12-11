@@ -48,9 +48,12 @@ import {
   openHtml,
   pendingCaptureSyncs,
   purgeCaptures,
+  queueFollowUpSync,
 } from "@/lib/plugins/captures";
+import { isEncryptedWithCurrentKey } from "@/lib/crypto";
+import { uninstallPlugin } from "@/lib/plugins/installer";
 import { extensionToken } from "@/lib/plugins/extension-token";
-import { listPlugins, scanPlugins } from "@/lib/plugins/registry";
+import { extensionHosts, listPlugins, scanPlugins } from "@/lib/plugins/registry";
 import { clearResolveCache } from "@/lib/plugins/resolve";
 import { linkSdk } from "@/lib/plugins/sdk-link";
 import { prisma } from "@/lib/prisma";
@@ -827,5 +830,265 @@ describe("capture retention", () => {
     expect(
       (await prisma.capturedPage.findMany({ select: { url: true } })).map((r) => r.url),
     ).toEqual([`${BASE}/series/just-opened/`]);
+  }, 120_000);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Isolation, ordering and lifecycle                                          */
+/* -------------------------------------------------------------------------- */
+
+describe("what the instance-wide extension token may learn", () => {
+  async function seedSource(
+    user: SessionUser,
+    title: string,
+    visibility: "SHARED" | "PRIVATE",
+    createdAt: Date,
+  ) {
+    const series = await prisma.series.create({
+      data: { title, sortTitle: title.toLowerCase(), createdById: user.id, visibility, createdAt },
+    });
+    const source = await prisma.source.create({
+      data: {
+        seriesId: series.id,
+        pluginId: PLUGIN_ID,
+        normalizedUrl: SERIES_URL,
+        status: "PENDING",
+      },
+    });
+    return { seriesId: series.id, sourceId: source.id };
+  }
+
+  async function getPending(url: string) {
+    const response = await pendingCapturesRoute(
+      new NextRequest(`${ORIGIN}/api/plugins/captures/pending?url=${encodeURIComponent(url)}`, {
+        headers: { authorization: `Bearer ${extensionToken()}` },
+      }),
+      routeContext({}),
+    );
+    return (await response.json()) as Record<string, unknown>;
+  }
+
+  it("syncs a PRIVATE series but never names it; names the oldest SHARED match", async () => {
+    const owner = await createTestUser();
+    const other = await createTestUser();
+    const hidden = await seedSource(owner, "Secret Shelf", "PRIVATE", new Date("2026-01-01"));
+    const shared = await seedSource(other, "Shared Copy", "SHARED", new Date("2026-02-01"));
+
+    const both = await capture(SERIES_URL, seriesPage());
+    expect(both.body).toEqual({ matched: "series", seriesTitle: "Shared Copy", queued: true });
+    expect(pendingCaptureSyncs().sort()).toEqual([hidden.sourceId, shared.sourceId].sort());
+    expect((await getPending(SERIES_URL))["seriesTitle"]).toBe("Shared Copy");
+
+    await prisma.source.delete({ where: { id: shared.sourceId } });
+    cancelCaptureSyncs();
+    const onlyPrivate = await capture(SERIES_URL, seriesPage("Changed"));
+    expect(onlyPrivate.body).toEqual({ matched: "series", queued: true });
+    expect(pendingCaptureSyncs()).toEqual([hidden.sourceId]);
+    expect(await getPending(SERIES_URL)).toMatchObject({
+      matched: false,
+      seriesId: null,
+      seriesTitle: null,
+      chapters: [],
+    });
+    cancelCaptureSyncs();
+  });
+});
+
+describe("adult capture plugins", () => {
+  it("are invisible to users without showAdult, in resolve and in configure", async () => {
+    await prisma.plugin.update({ where: { id: PLUGIN_ID }, data: { adult: true } });
+    await capture(SERIES_URL, seriesPage());
+    const prude = await createTestUser({ showAdult: false });
+    const adult = await createTestUser({ showAdult: true });
+
+    expect(await resolve(prude, SERIES_URL)).toMatchObject({
+      handled: false,
+      needsCapture: false,
+      pluginId: null,
+      pluginName: null,
+      title: null,
+    });
+    const seriesId = await seedSeries(prude);
+    const refused = await configure(prude, seriesId, SERIES_URL);
+    expect(refused.status).toBe(400);
+    expect(await prisma.source.count()).toBe(0);
+
+    // The answer cached for showAdult users is not the one prude got.
+    expect(await resolve(adult, SERIES_URL)).toMatchObject({ handled: true, pluginId: PLUGIN_ID });
+    expect((await resolve(prude, SERIES_URL)).handled).toBe(false);
+  }, 60_000);
+});
+
+describe("POST /api/plugins/captures — token before body", () => {
+  it("answers 401 to a missing or bad token whatever the body is", async () => {
+    const oversized = "x".repeat(9 * 1024 * 1024);
+    expect((await postCapture(oversized, null)).status).toBe(401);
+    expect((await postCapture("{not json", "nope")).status).toBe(401);
+    expect((await postCapture({ url: SERIES_URL, html: "x".repeat(5_000_001) }, null)).status).toBe(
+      401,
+    );
+    expect((await postCapture({ url: 1 }, null)).status).toBe(401);
+  });
+
+  it("answers 413 to a body over 8 MiB with a good token", async () => {
+    const body = JSON.stringify({ url: SERIES_URL, html: "x".repeat(9 * 1024 * 1024) });
+    expect((await postCapture(body)).status).toBe(413);
+    expect(await prisma.capturedPage.count()).toBe(0);
+  });
+});
+
+describe("capture storage lifecycle", () => {
+  it("re-seals an unchanged page stored under a retired APP_SECRET", async () => {
+    const original = process.env.APP_SECRET;
+    const originalPrevious = process.env.APP_SECRET_PREVIOUS;
+    await capture(SERIES_URL, seriesPage());
+    const before = await prisma.capturedPage.findFirstOrThrow({});
+    try {
+      process.env.APP_SECRET_PREVIOUS = original;
+      process.env.APP_SECRET = "rotated-secret-rotated-secret-rotated-01";
+      resetEnvCache();
+      expect(isEncryptedWithCurrentKey(before.htmlEnc)).toBe(false);
+
+      const again = await capture(SERIES_URL, seriesPage());
+      expect(again.status).toBe(200);
+      const after = await prisma.capturedPage.findFirstOrThrow({});
+      expect(after.sha256).toBe(before.sha256);
+      expect(isEncryptedWithCurrentKey(after.htmlEnc)).toBe(true);
+      expect(openHtml(after.htmlEnc)).toBe(seriesPage());
+    } finally {
+      process.env.APP_SECRET = original;
+      if (originalPrevious === undefined) delete process.env.APP_SECRET_PREVIOUS;
+      else process.env.APP_SECRET_PREVIOUS = originalPrevious;
+      resetEnvCache();
+    }
+  });
+
+  it("deletes a plugin's captures when the plugin is uninstalled", async () => {
+    await capture(SERIES_URL, seriesPage());
+    await capture(chapterUrl(1), chapterPage(1));
+    expect(await prisma.capturedPage.count()).toBe(2);
+    try {
+      await uninstallPlugin(PLUGIN_ID, null);
+      expect(await prisma.capturedPage.count()).toBe(0);
+    } finally {
+      const dir = path.join(pluginsDir(), PLUGIN_ID);
+      cpSync(CAPTURE_PLUGIN_DIR, dir, { recursive: true });
+      await linkSdk(dir);
+      await scanPlugins();
+    }
+  }, 60_000);
+});
+
+describe("queueFollowUpSync", () => {
+  async function seedBound() {
+    const user = await createTestUser();
+    const seriesId = await seedSeries(user);
+    const source = await prisma.source.create({
+      data: { seriesId, pluginId: PLUGIN_ID, normalizedUrl: SERIES_URL, status: "READY" },
+    });
+    return { seriesId, sourceId: source.id, pluginId: PLUGIN_ID };
+  }
+
+  async function settle(): Promise<void> {
+    // Fake RUNNING/QUEUED rows from these tests must not reach the runner.
+    await prisma.job.updateMany({
+      where: { status: { in: ["QUEUED", "RUNNING"] } },
+      data: { status: "CANCELLED", finishedAt: new Date() },
+    });
+    await drain();
+  }
+
+  it("is queued past a RUNNING sync and a QUEUED verify, exactly once under a race", async () => {
+    const target = await seedBound();
+    await prisma.job.create({
+      data: {
+        ...target,
+        kind: "SOURCE_SYNC",
+        status: "RUNNING",
+        startedAt: new Date(),
+        heartbeatAt: new Date(),
+      },
+    });
+    await prisma.job.create({ data: { ...target, kind: "SOURCE_VERIFY", status: "QUEUED" } });
+    stopJobRunner();
+    try {
+      const results = await Promise.all([queueFollowUpSync(target), queueFollowUpSync(target)]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(
+        await prisma.job.count({
+          where: { sourceId: target.sourceId, kind: "SOURCE_SYNC", status: "QUEUED" },
+        }),
+      ).toBe(1);
+      // An already-queued sync supersedes another.
+      expect(await queueFollowUpSync(target)).toBe(false);
+    } finally {
+      await settle();
+    }
+  });
+
+  it("queues nothing for a source that is gone or whose plugin is not ENABLED", async () => {
+    const target = await seedBound();
+    await prisma.plugin.update({ where: { id: PLUGIN_ID }, data: { status: "DISABLED" } });
+    expect(await queueFollowUpSync(target)).toBe(false);
+    await prisma.plugin.update({ where: { id: PLUGIN_ID }, data: { status: "ENABLED" } });
+    await prisma.source.delete({ where: { id: target.sourceId } });
+    expect(await queueFollowUpSync(target)).toBe(false);
+    expect(await prisma.job.count()).toBe(0);
+  });
+});
+
+describe("the Browser Bridge host list", () => {
+  it("gives a capture host to the capture plugin even when a cookie plugin sorts first", async () => {
+    await prisma.plugin.create({
+      data: {
+        id: "aaa-cookie",
+        name: "Cookie First",
+        version: "1.0.0",
+        sdkRange: "^2.0.0-alpha.0",
+        entry: "./src/index.mjs",
+        dir: "/nowhere",
+        hosts: ["www.capture.test", "cookies.example"],
+        capabilities: ["network", "cookie"],
+        descriptorHash: "x",
+      },
+    });
+    const hosts = await extensionHosts();
+    expect(hosts.find((entry) => entry.host === "www.capture.test")).toMatchObject({
+      pluginId: PLUGIN_ID,
+      cookie: false,
+      capture: { pages: expect.any(Array) },
+    });
+    expect(hosts.find((entry) => entry.host === "cookies.example")).toMatchObject({
+      pluginId: "aaa-cookie",
+      cookie: true,
+      capture: null,
+    });
+  });
+});
+
+describe("SourceView.capture for a viewer who cannot edit", () => {
+  it("keeps the awaiting links and hides capture activity", async () => {
+    const owner = await createTestUser();
+    const seriesId = await bindCapturedSeries(owner);
+    await capture(chapterUrl(1), chapterPage(1));
+
+    const editorView = await sourceView(owner, seriesId);
+    expect(editorView.capture).toMatchObject({ capturedPendingCount: 1, syncScheduled: true });
+    expect(editorView.capture?.seriesCapturedAt).not.toBeNull();
+
+    const reader = await createTestUser();
+    const readerView = await sourceView(reader, seriesId);
+    expect(readerView.capture).toMatchObject({
+      seriesUrl: SERIES_URL,
+      seriesCapturedAt: null,
+      capturedPendingCount: 0,
+      syncScheduled: false,
+      awaitingCount: 2,
+    });
+    expect(readerView.capture?.awaiting.map((item) => item.url)).toEqual([
+      chapterUrl(2),
+      chapterUrl(3),
+    ]);
+    cancelCaptureSyncs();
   }, 120_000);
 });

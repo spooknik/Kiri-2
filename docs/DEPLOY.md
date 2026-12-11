@@ -168,13 +168,21 @@ OS dependencies) — only switch to it if you plan to install a browser-capable
 plugin. It's a superset of the base image (same entrypoint, same migrations),
 so switching is a plain image swap, not a different deployment.
 
-## The Kiri Cookie Bridge extension
+## The Kiri Browser Bridge extension
 
 Some sites gate access behind a Cloudflare (or similar) challenge that only a
 real browser can solve. Rather than copying `cf_clearance` out of DevTools by
-hand, the Kiri Cookie Bridge browser extension (`extension/`) captures a
+hand, the Kiri Browser Bridge browser extension (`extension/`) captures a
 site's cookies and User-Agent once you grant it access and pushes them to
 your instance automatically.
+
+Some sites let no automated client through at all, cookie or not. Plugins for
+those use **capture mode** (shown as "Needs your browser" under Admin →
+Plugins): you browse the site normally in desktop Chrome, and for the sites
+you've granted, the extension forwards a copy of the series and chapter pages
+you open to your instance, which syncs from them. A series' source panel lists
+the chapters still waiting as plain links to click through. Phone browsers
+can't run the extension, so they don't capture anything.
 
 1. Open **Admin → Plugins** and copy the **extension token** — it's derived
    from `APP_SECRET`, so it rotates automatically if you ever change that
@@ -284,7 +292,7 @@ what happens to sites that have no installed plugin yet (`NEEDS_PLUGIN`).
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Container exits immediately with an `APP_SECRET` validation error                              | `APP_SECRET` is missing or shorter than 32 characters                                       | Set a real secret, e.g. `openssl rand -base64 48`, in `docker/.env`                                                                                                                             |
 | Sign-in form submits and comes back `403`, or redirect-loops back to `/login`                  | `PUBLIC_URL` doesn't match the origin the browser is actually using (scheme, host, or port) | Set `PUBLIC_URL` to exactly what's in the browser's address bar, including `https://` if you're behind TLS                                                                                      |
-| A series' source shows `NEEDS_CREDENTIAL` and sync fails                                       | The site needs a cookie (e.g. a Cloudflare challenge) that isn't set, or it expired         | Paste a fresh cookie on the series' source panel, or use the Kiri Cookie Bridge extension (above)                                                                                               |
+| A series' source shows `NEEDS_CREDENTIAL` and sync fails                                       | The site needs a cookie (e.g. a Cloudflare challenge) that isn't set, or it expired         | Paste a fresh cookie on the series' source panel, or use the Kiri Browser Bridge extension (above)                                                                                              |
 | A series' source shows `NEEDS_PLUGIN`                                                          | No installed plugin's `hosts` match that source (common right after a V1 import)            | Install a plugin for that site under Admin → Plugins; syncing resumes automatically once installed                                                                                              |
 | `npm run db:dev` fails during `initdb` on Windows, or non-Latin series titles come out garbled | The embedded dev Postgres inherited the Windows system code page instead of UTF-8           | Already handled in `apps/web/scripts/db-dev.mts` (`initdbFlags: ["--encoding=UTF8", "--locale=C"]`); if you see this anyway, delete `apps/web/.pgdata` and let `npm run db:dev` reinitialize it |
 | Offline mode / install-as-app doesn't work                                                     | Serving over plain HTTP on a non-`localhost` host                                           | Service workers require HTTPS except on `localhost` — see Offline / PWA notes above                                                                                                             |

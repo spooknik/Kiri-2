@@ -7,7 +7,9 @@
  *
  *   200 `{ matched: "series" | "chapter" | null, seriesTitle?, queued }`
  *       — stored (or identical to what was stored); `matched: null` means no
- *       series uses the page yet, and it is kept for when one does
+ *       series uses the page yet, and it is kept for when one does.
+ *       `seriesTitle` names a SHARED series only: the token is instance-wide,
+ *       so a PRIVATE series is synced but never revealed
  *   401 no or wrong extension token
  *   404 no enabled capture plugin handles the host (the extension stops
  *       sending for it)
@@ -69,13 +71,10 @@ export const POST = withPublic(
     } catch {
       throw new ApiError(400, "INVALID_JSON", "Request body must be valid JSON");
     }
-    // An oversized page is a 413 whatever else is wrong with it.
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      typeof (raw as Record<string, unknown>)["html"] === "string" &&
-      ((raw as Record<string, unknown>)["html"] as string).length > MAX_CAPTURE_HTML_LENGTH
-    ) {
+    // An oversized page (in UTF-8 bytes) is a 413 whatever else is wrong with it.
+    const html =
+      typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>)["html"] : null;
+    if (typeof html === "string" && Buffer.byteLength(html, "utf8") > MAX_CAPTURE_HTML_LENGTH) {
       throw payloadTooLarge(MAX_CAPTURE_HTML_LENGTH);
     }
     const parsed = extensionCaptureSchema.safeParse(raw);

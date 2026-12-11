@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NotificationView } from "@/lib/contracts";
-import { groupNotificationsByDay } from "./group-notifications";
+import { groupNotificationStacks, groupNotificationsByDay } from "./group-notifications";
 
 function makeNotification(overrides: Partial<NotificationView>): NotificationView {
   return {
@@ -55,5 +55,37 @@ describe("groupNotificationsByDay", () => {
     const items = [makeNotification({ id: "a", createdAt: "not-a-date" })];
     const groups = groupNotificationsByDay(items);
     expect(groups).toEqual([{ label: "Earlier", items: [items[0]] }]);
+  });
+});
+
+describe("groupNotificationStacks", () => {
+  it("stacks a series' notifications under its newest, keeping order", () => {
+    const items = [
+      makeNotification({ id: "a", seriesId: "s1" }),
+      makeNotification({ id: "b" }),
+      makeNotification({ id: "c", seriesId: "s2" }),
+      makeNotification({ id: "d", seriesId: "s1" }),
+      makeNotification({ id: "e" }),
+    ];
+    const [today] = groupNotificationStacks(items);
+    expect(today?.label).toBe("Today");
+    expect(today?.stacks.map((stack) => stack.items.map((item) => item.id))).toEqual([
+      ["a", "d"],
+      ["b"],
+      ["c"],
+      ["e"],
+    ]);
+  });
+
+  it("files a stack under the day of its newest notification", () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const groups = groupNotificationStacks([
+      makeNotification({ id: "a", seriesId: "s1" }),
+      makeNotification({ id: "b", seriesId: "s1", createdAt: yesterday.toISOString() }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.label).toBe("Today");
+    expect(groups[0]?.stacks[0]?.items).toHaveLength(2);
   });
 });

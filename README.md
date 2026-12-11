@@ -132,7 +132,7 @@ apps/web/                 Next.js app, package "kiri"
   src/components/         library/, series/, reader/, notes/, admin/, ui/
 packages/source-sdk/      @kiri/source-sdk — the plugin SDK
 packages/source-template/ example plugin on the SDK; also the e2e fixture site
-extension/                Kiri Cookie Bridge (MV3 browser extension)
+extension/                Kiri Browser Bridge (MV3 browser extension)
 docker/                   Dockerfile, compose files, entrypoint
 docs/                     architecture, deployment, plugins, migrating from 1.x
 ```
@@ -149,8 +149,8 @@ docs/                     architecture, deployment, plugins, migrating from 1.x
   1.x instance.
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) — dev environment, test
   layers, conventions, PR checklist.
-- [extension/README.md](extension/README.md) — the Kiri Cookie Bridge browser
-  extension.
+- [extension/README.md](extension/README.md) — the Kiri Browser Bridge browser
+  extension (forwards cookies and, for capture-mode sites, the pages you open).
 
 ## Status
 

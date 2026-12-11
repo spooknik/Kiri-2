@@ -365,10 +365,12 @@ export async function findPluginsForHost(hostname: string): Promise<LoadedPlugin
  * The Browser Bridge host list: one entry per host of every ENABLED plugin
  * that wants cookies (`cookie` capability) or pages (a `capture` block).
  *
- * A cookie plugin contributes all its descriptor hosts, as before capture
- * mode. A capture plugin contributes its `capture.hosts` with the page rules
- * and normalisation the extension needs (`capture: null` on its other hosts).
- * The first plugin (by id) to claim a host wins, so the list is stable.
+ * Capture hosts are claimed first — a page is useful only to a plugin that
+ * reads captures, so a cookie-only plugin with a smaller id never takes a
+ * capture plugin's host. Then each cookie plugin claims its descriptor hosts
+ * (as before capture mode) with `capture: null`. Within a pass the first
+ * plugin by id wins, so the list is stable. `cookie` is always the claiming
+ * plugin's own capability.
  */
 export async function extensionHosts(): Promise<ExtensionHostEntry[]> {
   const rows = await prisma.plugin.findMany({
@@ -384,24 +386,32 @@ export async function extensionHosts(): Promise<ExtensionHostEntry[]> {
   });
   const seen = new Set<string>();
   const hosts: ExtensionHostEntry[] = [];
+  const claim = (
+    row: (typeof rows)[number],
+    host: string,
+    capture: ExtensionHostEntry["capture"],
+  ): void => {
+    const normalized = normalizeHostname(host);
+    if (normalized === "" || seen.has(normalized)) return;
+    seen.add(normalized);
+    hosts.push({
+      host: normalized,
+      pluginId: row.id,
+      pluginName: row.name,
+      cookie: row.capabilities.includes("cookie"),
+      capture,
+    });
+  };
   for (const row of rows) {
-    const cookie = row.capabilities.includes("cookie");
     const capture = readCaptureConfig(row.captureConfig);
-    const candidates = [...(cookie ? row.hosts : []), ...(capture?.hosts ?? [])];
-    for (const host of candidates) {
-      const normalized = normalizeHostname(host);
-      if (normalized === "" || seen.has(normalized)) continue;
-      seen.add(normalized);
-      const captured = capture?.hosts.includes(normalized) ?? false;
-      hosts.push({
-        host: normalized,
-        pluginId: row.id,
-        pluginName: row.name,
-        cookie,
-        capture:
-          capture && captured ? { pages: capture.pages, normalize: capture.normalize ?? {} } : null,
-      });
+    if (!capture) continue;
+    for (const host of capture.hosts) {
+      claim(row, host, { pages: capture.pages, normalize: capture.normalize ?? {} });
     }
+  }
+  for (const row of rows) {
+    if (!row.capabilities.includes("cookie")) continue;
+    for (const host of row.hosts) claim(row, host, null);
   }
   return hosts;
 }

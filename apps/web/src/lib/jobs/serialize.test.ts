@@ -87,6 +87,17 @@ describe("toJobView", () => {
     expect(view).not.toHaveProperty("outputLog");
   });
 
+  it("carries the series title when the row was loaded with it", () => {
+    expect(toJobView(row()).seriesTitle).toBeNull();
+    expect(toJobView(row({ series: { title: "Mouse trap" } })).seriesTitle).toBe("Mouse trap");
+  });
+
+  it("keeps the chapter counter of a source sync", () => {
+    expect(
+      toJobProgress({ phase: "page", current: 4, total: 20, chapterCurrent: 3, chapterTotal: 66 }),
+    ).toEqual({ phase: "page", current: 4, total: 20, chapterCurrent: 3, chapterTotal: 66 });
+  });
+
   it("exposes the requester as a UserRef", () => {
     const view = toJobView(row({ requestedBy: { id: "u1", displayName: "Ada" } }));
     expect(view.requestedBy).toEqual({ id: "u1", displayName: "Ada" });

@@ -19,6 +19,7 @@ function makeJob(overrides: Partial<JobView> & { id: string }): JobView {
     kind: "SOURCE_SYNC",
     status: "SUCCEEDED",
     seriesId: "series-1",
+    seriesTitle: "Series One",
     sourceId: "source-1",
     pluginId: "mangago",
     requestedBy: null,

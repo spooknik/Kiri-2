@@ -6,6 +6,8 @@ import { useCancelJob } from "@/hooks/use-jobs";
 import type { JobView } from "@/lib/contracts/content";
 import { formatRelativeTime } from "@/lib/format";
 import { JOB_KIND_LABELS, JOB_STATUS_LABELS, JOB_STATUS_TONE } from "./job-labels";
+import { JobProgressBar } from "./job-progress-bar";
+import { summarizeJobProgress } from "./job-progress";
 
 export interface JobCardProps {
   job: JobView;
@@ -15,9 +17,10 @@ export interface JobCardProps {
 export function JobCard({ job }: JobCardProps) {
   const cancelJob = useCancelJob();
   const isActive = job.status === "QUEUED" || job.status === "RUNNING";
-  const { current, total, message, phase } = job.progress;
-  const percent =
-    total && total > 0 ? Math.min(100, Math.round(((current ?? 0) / total) * 100)) : null;
+  const { message } = job.progress;
+  const { percent, detail } = isActive
+    ? summarizeJobProgress(job.progress, job.status)
+    : { percent: null, detail: null };
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-card-border p-3">
@@ -42,7 +45,7 @@ export function JobCard({ job }: JobCardProps) {
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
         {job.seriesId ? (
           <AppLink href={`/series/${job.seriesId}`} className="text-primary hover:underline">
-            View series
+            {job.seriesTitle ?? "View series"}
           </AppLink>
         ) : null}
         {job.requestedBy ? <span>Requested by {job.requestedBy.displayName}</span> : null}
@@ -52,18 +55,16 @@ export function JobCard({ job }: JobCardProps) {
         <span>Attempt {job.attempt}</span>
       </div>
 
-      {percent !== null ? (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-          <div
-            className="h-full rounded-full bg-primary transition-all"
-            style={{ width: `${percent}%` }}
-          />
-        </div>
+      {isActive ? (
+        <JobProgressBar
+          percent={percent}
+          label={`${JOB_KIND_LABELS[job.kind]} progress`}
+          trackClassName="bg-surface-2"
+        />
       ) : null}
-      {phase || message ? (
-        <p className="text-xs text-muted">
-          {phase ? `${phase} — ` : ""}
-          {message}
+      {detail || message ? (
+        <p className="text-xs tabular-nums text-muted">
+          {[detail, message].filter(Boolean).join(" — ")}
         </p>
       ) : null}
       {job.error ? (

@@ -19,6 +19,12 @@
  * semaphore across all callers, because a route any member can POST must not
  * be able to fork the box.
  *
+ * Adult plugins (`adult: true` in the descriptor) answer only users who
+ * enabled showAdult, the same personal switch that hides adult series; for
+ * anyone else such a plugin does not exist and the link is "unsupported". The
+ * cache is partitioned by that switch, so an adult answer cached for one user
+ * never reaches another.
+ *
  * Capture mode: a capture plugin's `resolve` gets the stored capture of the
  * page (if any) in a read-only `KIRI_CAPTURE_DIR`. Without one it answers
  * `NEEDS_CAPTURE`, which becomes `needsCapture: true` — never cached, because
@@ -98,6 +104,17 @@ function cache(): Map<string, CacheEntry> {
   return (holder[CACHE_KEY] ??= new Map());
 }
 
+/** Which plugins a caller may be answered by. */
+export interface ResolveAudience {
+  /** The user's showAdult switch; adult plugins are skipped without it. */
+  showAdult: boolean;
+}
+
+/** The cache partition for an audience; `evictResolveCache` strips it. */
+function partitionOf(audience: ResolveAudience): string {
+  return audience.showAdult ? "adult\u0000" : "safe\u0000";
+}
+
 /** Tests and the installer call this; a new plugin changes every answer. */
 export function clearResolveCache(): void {
   cache().clear();
@@ -111,7 +128,7 @@ export function evictResolveCache(matches: (cacheKey: string) => boolean): numbe
   const store = cache();
   let evicted = 0;
   for (const key of [...store.keys()]) {
-    if (matches(key)) {
+    if (matches(key.slice(key.indexOf("\u0000") + 1))) {
       store.delete(key);
       evicted += 1;
     }
@@ -290,15 +307,22 @@ async function runResolve(plugin: LoadedPlugin, url: string): Promise<ResolvedSo
       timeouts: { hello: RESOLVE_TIMEOUT_MS, idle: RESOLVE_TIMEOUT_MS, total: RESOLVE_TIMEOUT_MS },
     });
     if (run.error?.code === "NEEDS_CAPTURE" && capture) {
+      // The plugin's own idea of the page wins only when it is a page on one
+      // of its capture hosts (as a key); otherwise the key we computed.
       const details = needsCaptureDetails(run.error);
+      const detailsKey = details ? captureKeyFor(details.url, capture) : null;
       return {
         ...UNHANDLED,
         pluginId: plugin.row.id,
         pluginName: plugin.row.name,
         needsCookie: needsCookie(plugin.descriptor),
         needsCapture: true,
-        captureUrl: details?.url ?? captureKey,
-        captureKind: details?.kind ?? matchCapturePage(url, capture.pages),
+        captureUrl: detailsKey ?? captureKey,
+        captureKind:
+          detailsKey && details
+            ? details.kind
+            : (matchCapturePage(url, capture.pages) ??
+              (captureKey ? matchCapturePage(captureKey, capture.pages) : null)),
       };
     }
     if (run.error && run.error.code !== "UNSUPPORTED_URL") {
@@ -343,12 +367,13 @@ async function askAll(plugins: LoadedPlugin[], url: string): Promise<ResolvedSou
 /* -------------------------------------------------------------------------- */
 
 /**
- * Resolve a URL against the installed plugins, with caching. The result is
- * user-independent — {@link resolveSourceUrl} adds the per-user part.
+ * Resolve a URL against the installed plugins the audience may use, with
+ * caching. The result depends only on the audience's showAdult switch —
+ * {@link resolveSourceUrl} adds the per-user part.
  */
-export async function resolveUrl(url: string): Promise<ResolvedSource> {
+export async function resolveUrl(url: string, audience: ResolveAudience): Promise<ResolvedSource> {
   const target = url.trim();
-  const key = resolveCacheKey(target);
+  const key = partitionOf(audience) + resolveCacheKey(target);
   const hit = cache().get(key);
   if (hit && Date.now() - hit.at < RESOLVE_CACHE_MS) return hit.value;
 
@@ -356,7 +381,9 @@ export async function resolveUrl(url: string): Promise<ResolvedSource> {
   let value = UNHANDLED;
   if (hostname !== null) {
     // Ordered by id in the registry, so ties resolve the same way every time.
-    const candidates = await findPluginsForHost(hostname);
+    const candidates = (await findPluginsForHost(hostname)).filter(
+      (plugin) => audience.showAdult || !plugin.row.adult,
+    );
     if (candidates.length > 0) {
       // The plugin sees the URL as the user gave it, query string included.
       const answers = await askAll(candidates, target);
@@ -398,7 +425,7 @@ export async function resolveSourceUrl(
   user: SessionUser,
   url: string,
 ): Promise<ResolveUrlResponse> {
-  const resolved = await resolveUrl(url);
+  const resolved = await resolveUrl(url, { showAdult: user.showAdult });
   const existingSeriesId = resolved.normalizedUrl
     ? await findSeriesByNormalizedUrl(user, resolved.normalizedUrl)
     : null;

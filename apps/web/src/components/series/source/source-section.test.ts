@@ -363,6 +363,56 @@ describe("SourceSection", () => {
     expect(screen.queryByRole("link", { name: /bad link/i })).not.toBeInTheDocument();
   });
 
+  it("FAILED (capture plugin): keeps the series link and awaiting chapter links next to the error", () => {
+    sourceResult = {
+      data: {
+        ...baseSource,
+        status: "FAILED",
+        lastError: "Couldn't parse the chapter list",
+        lastErrorCode: "PARSE_ERROR",
+        normalizedUrl: "https://www.mangago.me/read-manga/mousetrap/",
+        plugin: {
+          id: "mangago",
+          name: "Mangago",
+          status: "ENABLED",
+          needsCookie: false,
+          capture: true,
+        },
+        capture: {
+          seriesUrl: "https://www.mangago.me/read-manga/mousetrap/",
+          seriesCapturedAt: null,
+          awaitingCount: 1,
+          awaiting: [
+            {
+              chapterId: "ch-1",
+              title: "Chapter 1",
+              number: 1,
+              url: "https://www.mangago.me/read-manga/mousetrap/c001/",
+            },
+          ],
+          capturedPendingCount: 0,
+          syncScheduled: false,
+        },
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+    };
+    renderSection();
+    expect(screen.getByText("Couldn't parse the chapter list")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /retry sync/i })).toBeInTheDocument();
+    expect(screen.getByText(/series page not captured yet/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /open on mangago/i })).toHaveAttribute(
+      "href",
+      "https://www.mangago.me/read-manga/mousetrap/",
+    );
+    expect(screen.getByText("1 chapter waiting for capture")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /ch\. 1 · chapter 1/i })).toHaveAttribute(
+      "target",
+      "_blank",
+    );
+  });
+
   it("members (canEdit: false) see a read-only capture status line for NEEDS_CAPTURE and awaiting chapters", () => {
     sourceResult = {
       data: {
@@ -404,11 +454,19 @@ describe("SourceSection", () => {
           needsCookie: false,
           capture: true,
         },
+        // Detail fields may be withheld (null / 0) for viewers who can't edit.
         capture: {
           seriesUrl: "https://www.mangago.me/read-manga/mousetrap/",
-          seriesCapturedAt: "2026-01-01T00:00:00.000Z",
+          seriesCapturedAt: null,
           awaitingCount: 3,
-          awaiting: [],
+          awaiting: [
+            {
+              chapterId: "ch-1",
+              title: "Chapter 1",
+              number: 1,
+              url: "https://www.mangago.me/read-manga/mousetrap/c001/",
+            },
+          ],
           capturedPendingCount: 0,
           syncScheduled: false,
         },
@@ -417,8 +475,19 @@ describe("SourceSection", () => {
       isError: false,
       error: null,
     };
+    profileResult = { data: { role: "member" } };
     renderSection({ canEdit: false });
-    expect(screen.getByText(/3 chapters waiting for capture/i)).toBeInTheDocument();
+    // Status line + the list heading.
+    expect(screen.getAllByText(/3 chapters waiting for capture/i)).toHaveLength(2);
+    // Members can still help capture: the waiting chapters are plain links.
+    expect(screen.getByRole("link", { name: /ch\. 1 · chapter 1/i })).toHaveAttribute(
+      "href",
+      "https://www.mangago.me/read-manga/mousetrap/c001/",
+    );
+    expect(screen.queryByText(/last captured/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/not captured yet/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /extension setup/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sync now/i })).not.toBeInTheDocument();
   });
 
   it("members (canEdit: false) see only a read-only status line, no actions", () => {

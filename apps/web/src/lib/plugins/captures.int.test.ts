@@ -455,6 +455,11 @@ describe("GET /api/plugins/captures/pending", () => {
     // Capturing chapter 1 drops it from awaiting; querying from chapter 2's URL still resolves the series.
     await capture(chapterUrl(1), chapterPage(1));
     cancelCaptureSyncs();
+    // A FAILED chapter whose capture is missing still needs to be offered for re-capture.
+    await prisma.chapter.updateMany({
+      where: { seriesId, slug: "chapter-3" },
+      data: { status: "FAILED", lastError: "transient CDN 522" },
+    });
     const fromChapter = await getPending(chapterUrl(2, 5, "capture.test"));
     expect(fromChapter.status).toBe(200);
     expect(fromChapter.body).toMatchObject({

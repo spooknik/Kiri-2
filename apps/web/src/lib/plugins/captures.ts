@@ -643,7 +643,11 @@ export async function sourceCaptureView(
     ? captureKeyFor(source.normalizedUrl, plugin.config)
     : null;
   const chapters = await prisma.chapter.findMany({
-    where: { seriesId: source.seriesId, status: "PENDING", sourceUrl: { not: null } },
+    where: {
+      seriesId: source.seriesId,
+      status: { in: ["PENDING", "FAILED"] },
+      sourceUrl: { not: null },
+    },
     orderBy: { sortIndex: "asc" },
     select: { id: true, title: true, number: true, sourceUrl: true },
   });

@@ -23,6 +23,7 @@ const PUBLIC_EXACT = new Set([
   "/api/plugins/hosts",
   "/api/plugins/credentials",
   "/api/plugins/captures",
+  "/api/plugins/captures/pending",
   // The container CLI signs with an APP_SECRET-derived key instead of a
   // session (src/lib/auth/cli-signature.ts).
   "/api/cli/password-reset",

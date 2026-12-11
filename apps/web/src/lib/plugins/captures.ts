@@ -16,7 +16,7 @@
  *      `…/pg-7/`).
  *   3. **Debounced sync** — clicking through ten chapters makes one sync: a
  *      per-source timer on `globalThis` (route bundles get their own module
- *      instances) queues the sync ~30 s after the last page, at most 2 min
+ *      instances) queues the sync ~10 s after the last page, at most 2 min
  *      after the first. A 409 (a sync is already queued or running) is fine:
  *      a queued sync reads the captures when it starts, and a running one
  *      checks for newer captures when it ends ({@link needsFollowUpSync}).
@@ -39,6 +39,7 @@ import { ApiError } from "@/lib/api";
 import {
   MAX_CAPTURE_HTML_LENGTH,
   SOURCE_CAPTURE_AWAITING_LIMIT,
+  type ExtensionPendingCapturesResponse,
   type SourceCaptureView,
 } from "@/lib/contracts/plugins";
 import { decryptBytes, encryptBytes } from "@/lib/crypto";
@@ -65,7 +66,7 @@ import { prisma } from "@/lib/prisma";
 /** Stored HTML per plugin (UTF-8 bytes before compression). Over it: 507. */
 export const CAPTURE_PLUGIN_BYTE_CAP = 200 * 1024 * 1024;
 /** Quiet time after the last capture before its sync is queued. */
-export const CAPTURE_SYNC_DEBOUNCE_MS = 30_000;
+export const CAPTURE_SYNC_DEBOUNCE_MS = 10_000;
 /** …but never later than this after the first one. */
 export const CAPTURE_SYNC_MAX_WAIT_MS = 120_000;
 /** Chapter captures are dropped after this long, completed or not. */
@@ -676,6 +677,78 @@ export async function sourceCaptureView(
     })),
     capturedPendingCount: keyed.length - awaiting.length,
     syncScheduled: source.id ? hasPendingCaptureSync(source.id) : false,
+  };
+}
+
+export type PendingCapturesLookupResult =
+  | { ok: false; reason: "unknown-host" | "not-a-capture-page" }
+  | { ok: true; response: ExtensionPendingCapturesResponse };
+
+/**
+ * Given the URL of a series or chapter page the user currently has open,
+ * return the uncaptured pending chapters of that series (if tracked).
+ */
+export async function pendingCapturesForUrl(url: string): Promise<PendingCapturesLookupResult> {
+  const hostname = captureHostnameOf(url);
+  if (hostname === null) return { ok: false, reason: "unknown-host" };
+  const plugin = await capturePluginForHost(hostname);
+  if (!plugin) return { ok: false, reason: "unknown-host" };
+
+  const key = normalizeCaptureUrl(url, plugin.config.normalize);
+  const kind =
+    key === null
+      ? null
+      : (matchCapturePage(url, plugin.config.pages) ?? matchCapturePage(key, plugin.config.pages));
+  if (key === null || kind === null) return { ok: false, reason: "not-a-capture-page" };
+
+  const targets = await matchCapture(plugin, key, kind);
+  const target = targets[0];
+  if (!target) {
+    return {
+      ok: true,
+      response: {
+        matched: false,
+        seriesId: null,
+        seriesTitle: null,
+        seriesUrl: null,
+        awaitingCount: 0,
+        capturedPendingCount: 0,
+        chapters: [],
+      },
+    };
+  }
+
+  const source = await prisma.source.findUnique({
+    where: { id: target.sourceId },
+    select: { id: true, seriesId: true, normalizedUrl: true },
+  });
+  if (!source) {
+    return {
+      ok: true,
+      response: {
+        matched: false,
+        seriesId: null,
+        seriesTitle: null,
+        seriesUrl: null,
+        awaitingCount: 0,
+        capturedPendingCount: 0,
+        chapters: [],
+      },
+    };
+  }
+
+  const view = await sourceCaptureView(source, plugin);
+  return {
+    ok: true,
+    response: {
+      matched: true,
+      seriesId: target.seriesId,
+      seriesTitle: target.seriesTitle,
+      seriesUrl: view.seriesUrl,
+      awaitingCount: view.awaitingCount,
+      capturedPendingCount: view.capturedPendingCount,
+      chapters: view.awaiting,
+    },
   };
 }
 

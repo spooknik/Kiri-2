@@ -341,6 +341,18 @@ export interface ExtensionCaptureResponse {
   queued: boolean;
 }
 
+/** 200 from GET /api/plugins/captures/pending?url=… (extension token). */
+export interface ExtensionPendingCapturesResponse {
+  matched: boolean;
+  seriesId: string | null;
+  seriesTitle: string | null;
+  seriesUrl: string | null;
+  awaitingCount: number;
+  capturedPendingCount: number;
+  /** First {@link SOURCE_CAPTURE_AWAITING_LIMIT} uncaptured chapters in reading order. */
+  chapters: { chapterId: string; title: string; number: number | null; url: string }[];
+}
+
 /** POST /api/plugins/credentials (extension token) */
 export const extensionCredentialSchema = z.object({
   host: z.string().trim().min(1).max(253),

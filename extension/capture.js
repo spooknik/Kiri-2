@@ -285,3 +285,49 @@ export function pruneSentLog(log, now, { maxAgeMs, maxEntries }) {
   fresh.sort((a, b) => b[1].at - a[1].at);
   return Object.fromEntries(fresh.slice(0, maxEntries));
 }
+
+/**
+ * True when two URLs refer to the same captured page under `normalize`
+ * (e.g. a site redirecting `mangago.me` → `www.mangago.me` or adding `/pg-1/`).
+ */
+export function sameCapturePage(urlA, urlB, normalize) {
+  const a = normalizeCaptureUrl(urlA, normalize ?? {});
+  const b = normalizeCaptureUrl(urlB, normalize ?? {});
+  return Boolean(a && b && a === b);
+}
+
+/**
+ * Filters and normalizes chapter entries returned by
+ * `GET /api/plugins/captures/pending`: keeps only `https://` chapter URLs
+ * belonging to the same capture plugin, deduplicated by capture key, optionally
+ * capped to `limit` items.
+ */
+export function filterBatchChapters(rawChapters, entry, hosts, { limit = 0 } = {}) {
+  if (!Array.isArray(rawChapters) || !entry?.capture || !Array.isArray(hosts)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawChapters) {
+    if (!raw || typeof raw !== "object" || typeof raw.url !== "string") continue;
+    const targetEntry = captureEntryForUrl(raw.url, hosts);
+    if (!targetEntry || targetEntry.pluginId !== entry.pluginId) continue;
+    if (matchCapturePage(targetEntry, raw.url) !== "chapter") continue;
+    const key = captureDedupeKey(raw.url, targetEntry.capture.normalize);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      chapterId: typeof raw.chapterId === "string" ? raw.chapterId : key,
+      title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : "Chapter",
+      number: typeof raw.number === "number" && Number.isFinite(raw.number) ? raw.number : null,
+      url: raw.url,
+      host: targetEntry.host,
+    });
+    if (limit > 0 && out.length >= limit) break;
+  }
+  return out;
+}
+
+/** Randomized human-paced pause (3.5–6.5 s) between batch chapter navigations. */
+export function nextBatchDelayMs(random = Math.random) {
+  const clamped = Math.min(1, Math.max(0, Number(random()) || 0));
+  return 3500 + Math.floor(clamped * 3000);
+}

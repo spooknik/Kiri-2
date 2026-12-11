@@ -54,10 +54,17 @@ For page sites, opening a series page is how Kiri finds new chapters, and clicki
 chapter (you don't have to read it) is how Kiri gets its page list. Kiri can't check those sites
 on a timer — it only learns what you open.
 
-## The extension never browses on its own
+## Assisted chapter capture (optional, user-started)
 
-It does not open tabs, navigate, click, scroll or prefetch. It only copies pages **you** loaded,
-in the tab you loaded them in. Pages Chrome prerenders in the background are ignored.
+By default the extension is completely passive — it only copies pages **you** loaded, and ignores
+pages Chrome prerenders in the background. When you are on a granted capture site for a series
+tracked in Kiri that has chapters waiting to be captured, the popup also offers two explicit
+user-triggered helpers for **that tab**:
+
+- **Open next** — navigates the current tab to the next uncaptured chapter (1 click = 1 chapter).
+- **Auto-capture** — steps the current tab through a chosen batch of waiting chapters (5, 10, 25,
+  50, or up to 100) with a 3.5–6.5 s pause between chapters. It stops immediately if you click
+  **Stop**, close or navigate the tab away, or hit a Cloudflare check.
 
 ## Install (load unpacked)
 

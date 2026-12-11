@@ -6,11 +6,14 @@ const hostsListEl = document.getElementById("hostsList");
 const currentHostEl = document.getElementById("currentHost");
 const currentSubEl = document.getElementById("currentSub");
 const currentActionBtn = document.getElementById("currentAction");
+const batchCardEl = document.getElementById("batchCard");
 
 // What the current-tab button does right now: send this page, send this
 // site's cookies, or nothing. Set by renderCurrentTab().
 let currentAction = null;
 let currentTab = null;
+let pendingInfo = null;
+let selectedBatchLimit = "10";
 
 function formatLastCapture(entry) {
   if (!entry) return "never";
@@ -156,6 +159,210 @@ async function sendCookies(host) {
   return null;
 }
 
+const BATCH_OUTCOME_TTL_MS = 10 * 60 * 1000;
+
+function formatChapterLabel(chapter) {
+  if (!chapter) return "chapter";
+  const prefix =
+    chapter.number !== null && chapter.number !== undefined ? `Ch. ${chapter.number} · ` : "";
+  return `${prefix}${chapter.title || "Chapter"}`;
+}
+
+function renderBatchCard(status) {
+  batchCardEl.innerHTML = "";
+  const batch = status?.batch ?? null;
+
+  // 1. Active auto-capture batch (shown regardless of which tab the user is looking at).
+  if (batch) {
+    batchCardEl.hidden = false;
+    const title = document.createElement("div");
+    title.className = "batch-title";
+    title.textContent = `Auto-capturing · ${batch.seriesTitle || batch.host}`;
+    batchCardEl.append(title);
+
+    const sub = document.createElement("div");
+    sub.className = "batch-sub";
+    const stepText =
+      batch.phase === "loading"
+        ? `Loading ${formatChapterLabel(batch.current)}…`
+        : "Pausing briefly before the next chapter…";
+    sub.textContent = `${batch.completed} / ${batch.total} captured · ${stepText}`;
+    batchCardEl.append(sub);
+
+    const bar = document.createElement("div");
+    bar.className = "batch-progress";
+    const fill = document.createElement("div");
+    fill.className = "batch-progress-fill";
+    const pct =
+      batch.total > 0 ? Math.min(100, Math.round((batch.completed / batch.total) * 100)) : 0;
+    fill.style.width = `${pct}%`;
+    bar.append(fill);
+    batchCardEl.append(bar);
+
+    const actions = document.createElement("div");
+    actions.className = "batch-actions";
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "small danger";
+    stopBtn.textContent = "Stop";
+    stopBtn.addEventListener("click", async () => {
+      stopBtn.disabled = true;
+      await chrome.runtime.sendMessage({ type: "kiri-batch-stop" });
+      await render();
+    });
+    actions.append(stopBtn);
+    batchCardEl.append(actions);
+    return;
+  }
+
+  // 2. Idle on a granted capture page with waiting chapters (or a recent batch outcome).
+  const hosts = status?.hosts ?? [];
+  const granted = new Set(status?.granted ?? []);
+  const captureEntry = currentTab ? captureEntryForUrl(currentTab.url, hosts) : null;
+  const isGranted = captureEntry ? granted.has(captureEntry.host) : false;
+  const recentOutcome =
+    captureEntry && status?.lastBatch?.[captureEntry.host]
+      ? status.lastBatch[captureEntry.host]
+      : null;
+  const showRecentOutcome = recentOutcome && Date.now() - recentOutcome.at < BATCH_OUTCOME_TTL_MS;
+
+  const hasWaiting =
+    isGranted && pendingInfo?.ok && pendingInfo.matched && pendingInfo.awaitingCount > 0;
+
+  if (!hasWaiting && !showRecentOutcome) {
+    batchCardEl.hidden = true;
+    return;
+  }
+
+  batchCardEl.hidden = false;
+
+  if (hasWaiting) {
+    const title = document.createElement("div");
+    title.className = "batch-title";
+    const count = pendingInfo.awaitingCount;
+    title.textContent = `${pendingInfo.seriesTitle || captureEntry.pluginName} · ${count} chapter${count === 1 ? "" : "s"} waiting`;
+    batchCardEl.append(title);
+
+    const nextChapter = pendingInfo.chapters?.[0];
+    if (nextChapter) {
+      const nextLine = document.createElement("div");
+      nextLine.className = "batch-sub";
+      nextLine.textContent = `Next: ${formatChapterLabel(nextChapter)}`;
+      batchCardEl.append(nextLine);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "batch-actions";
+
+    const openNextBtn = document.createElement("button");
+    openNextBtn.type = "button";
+    openNextBtn.className = "small secondary";
+    openNextBtn.textContent = "Open next";
+    openNextBtn.addEventListener("click", async () => {
+      if (!currentTab) return;
+      openNextBtn.disabled = true;
+      const result = await chrome.runtime.sendMessage({
+        type: "kiri-open-next",
+        tabId: currentTab.id,
+        url: currentTab.url,
+      });
+      if (!result?.ok) {
+        setStatus(`Couldn't open next chapter: ${result?.reason || "unknown"}.`, "err");
+        openNextBtn.disabled = false;
+      } else {
+        window.close();
+      }
+    });
+
+    const select = document.createElement("select");
+    select.className = "batch-select";
+    select.setAttribute("aria-label", "Chapters to capture");
+    const cap = Math.min(count, pendingInfo.chapters?.length || count);
+    const options = [
+      { value: "5", label: "5 ch" },
+      { value: "10", label: "10 ch" },
+      { value: "25", label: "25 ch" },
+      { value: "50", label: "50 ch" },
+      { value: "0", label: count > cap ? `Next ${cap}` : `All (${cap})` },
+    ];
+    for (const opt of options) {
+      const el = document.createElement("option");
+      el.value = opt.value;
+      el.textContent = opt.label;
+      if (opt.value === selectedBatchLimit) el.selected = true;
+      select.append(el);
+    }
+    select.addEventListener("change", () => {
+      selectedBatchLimit = select.value;
+    });
+
+    const startBtn = document.createElement("button");
+    startBtn.type = "button";
+    startBtn.className = "small";
+    startBtn.textContent = "Auto-capture";
+    startBtn.addEventListener("click", async () => {
+      if (!currentTab) return;
+      startBtn.disabled = true;
+      const limit = Number(select.value) || 0;
+      const result = await chrome.runtime.sendMessage({
+        type: "kiri-batch-start",
+        tabId: currentTab.id,
+        url: currentTab.url,
+        limit,
+      });
+      if (!result?.ok) {
+        const msg =
+          result?.reason === "not-granted"
+            ? `Grant ${result.host || captureEntry.host} first.`
+            : `Couldn't start auto-capture: ${result?.reason || "unknown"}.`;
+        setStatus(msg, "err");
+      }
+      await render();
+    });
+
+    actions.append(openNextBtn, select, startBtn);
+    batchCardEl.append(actions);
+
+    const note = document.createElement("div");
+    note.className = "batch-sub";
+    note.textContent =
+      "Steps through this tab with a 3–6 s pause per chapter. Stops on Cloudflare checks or if you navigate away.";
+    batchCardEl.append(note);
+  }
+
+  if (showRecentOutcome) {
+    const line = document.createElement("div");
+    line.className = `batch-sub ${recentOutcome.ok ? "ok" : "err"}`;
+    if (recentOutcome.ok) {
+      line.textContent = `Done (${formatLastCapture(recentOutcome)}): captured ${recentOutcome.completed}/${recentOutcome.total} chapters of ${recentOutcome.seriesTitle || "series"}.`;
+    } else {
+      const detail =
+        recentOutcome.message ||
+        PAGE_FAILURES[recentOutcome.reason] ||
+        `Stopped (${recentOutcome.reason || "error"}).`;
+      line.textContent = `${detail} (${recentOutcome.completed}/${recentOutcome.total} captured)`;
+    }
+    batchCardEl.append(line);
+  }
+}
+
+async function refreshPending(status) {
+  pendingInfo = null;
+  if (!currentTab || !status?.instanceUrl || status?.batch) return;
+  const hosts = status.hosts ?? [];
+  const granted = new Set(status.granted ?? []);
+  const entry = captureEntryForUrl(currentTab.url, hosts);
+  if (!entry || !granted.has(entry.host) || !matchCapturePage(entry, currentTab.url)) return;
+  try {
+    pendingInfo = await chrome.runtime.sendMessage({
+      type: "kiri-pending",
+      url: currentTab.url,
+    });
+  } catch {
+    pendingInfo = null;
+  }
+}
+
 async function render() {
   const status = await chrome.runtime.sendMessage({ type: "kiri-status" });
   hostsListEl.innerHTML = "";
@@ -172,6 +379,8 @@ async function render() {
   }
 
   renderCurrentTab(status);
+  await refreshPending(status);
+  renderBatchCard(status);
 
   if (!status?.hosts?.length) {
     const empty = document.createElement("p");
@@ -308,6 +517,18 @@ refreshBtn.addEventListener("click", async () => {
 
 document.getElementById("openOptions").addEventListener("click", () => {
   chrome.runtime.openOptionsPage();
+});
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (
+    (areaName === "session" && "captureBatch" in changes) ||
+    (areaName === "local" && "lastBatch" in changes)
+  ) {
+    void (async () => {
+      currentTab = await getCurrentTab();
+      await render();
+    })();
+  }
 });
 
 void (async () => {

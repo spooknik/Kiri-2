@@ -23,6 +23,7 @@ import {
 import { FIXTURE_SITE, SDK_DIR } from "../../../test/plugin-fixtures";
 
 import { POST as capturesRoute } from "@/app/api/plugins/captures/route";
+import { GET as pendingCapturesRoute } from "@/app/api/plugins/captures/pending/route";
 import { GET as hostsRoute } from "@/app/api/plugins/hosts/route";
 import { POST as resolveRoute } from "@/app/api/plugins/resolve/route";
 import { GET as getSourceRoute, PUT as putSourceRoute } from "@/app/api/series/[id]/source/route";
@@ -399,6 +400,75 @@ describe("POST /api/plugins/captures", () => {
     expect(result.status).toBe(507);
     expect(result.body).toMatchObject({ error: { code: "STORAGE_FULL" } });
   });
+});
+
+describe("GET /api/plugins/captures/pending", () => {
+  async function getPending(url: string | null, token: string | null = extensionToken()) {
+    const query = url === null ? "" : `?url=${encodeURIComponent(url)}`;
+    const response = await pendingCapturesRoute(
+      new NextRequest(`${ORIGIN}/api/plugins/captures/pending${query}`, {
+        headers: token === null ? {} : { authorization: `Bearer ${token}` },
+      }),
+      routeContext({}),
+    );
+    return {
+      status: response.status,
+      body: (await response.json().catch(() => ({}))) as Record<string, unknown>,
+    };
+  }
+
+  it("refuses requests without a valid token and validates url", async () => {
+    expect((await getPending(SERIES_URL, null)).status).toBe(401);
+    expect((await getPending(SERIES_URL, "bad")).status).toBe(401);
+    expect((await getPending(null)).status).toBe(400);
+    expect((await getPending("https://elsewhere.example/series/x/")).status).toBe(404);
+    expect((await getPending(`${BASE}/genres/romance/`)).status).toBe(422);
+  });
+
+  it("returns awaiting chapters for a series or chapter URL, excluding captured ones", async () => {
+    const user = await createTestUser();
+    expect(await getPending(SERIES_URL)).toEqual({
+      status: 200,
+      body: {
+        matched: false,
+        seriesId: null,
+        seriesTitle: null,
+        seriesUrl: null,
+        awaitingCount: 0,
+        capturedPendingCount: 0,
+        chapters: [],
+      },
+    });
+
+    const seriesId = await bindCapturedSeries(user);
+    const fromSeries = await getPending("https://capture.test/series/velvet-harbor");
+    expect(fromSeries.status).toBe(200);
+    expect(fromSeries.body).toMatchObject({
+      matched: true,
+      seriesId,
+      seriesTitle: "Velvet Harbor",
+      seriesUrl: SERIES_URL,
+      awaitingCount: 3,
+      capturedPendingCount: 0,
+    });
+
+    // Capturing chapter 1 drops it from awaiting; querying from chapter 2's URL still resolves the series.
+    await capture(chapterUrl(1), chapterPage(1));
+    cancelCaptureSyncs();
+    const fromChapter = await getPending(chapterUrl(2, 5, "capture.test"));
+    expect(fromChapter.status).toBe(200);
+    expect(fromChapter.body).toMatchObject({
+      matched: true,
+      seriesId,
+      seriesTitle: "Velvet Harbor",
+      awaitingCount: 2,
+      capturedPendingCount: 1,
+    });
+    expect((fromChapter.body["chapters"] as { url: string }[]).map((ch) => ch.url)).toEqual([
+      chapterUrl(2),
+      chapterUrl(3),
+    ]);
+  }, 120_000);
 });
 
 /* -------------------------------------------------------------------------- */

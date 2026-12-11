@@ -24,6 +24,7 @@ describe("isPublicPath", () => {
     "/api/plugins/hosts",
     "/api/plugins/credentials",
     "/api/plugins/captures",
+    "/api/plugins/captures/pending",
     "/api/cli/password-reset",
     "/_next/static/chunk.js",
     "/manifest.json",
@@ -47,6 +48,7 @@ describe("isPublicPath", () => {
     "/api/plugins/hosts/extra",
     "/api/plugins/credentials/x",
     "/api/plugins/captures/x",
+    "/api/plugins/captures/pending/x",
     "/api/cli",
     "/api/admin/users/abc/password-reset",
     "/loginish",
@@ -61,12 +63,13 @@ describe("isPublicPath", () => {
     expect(isPublicPath("/iconsets/x.png")).toBe(false);
   });
 
-  it("opens only the three extension endpoints under /api/plugins", () => {
+  it("opens only the four extension endpoints under /api/plugins", () => {
     // The extension carries a bearer token instead of a session cookie; the
     // rest of the plugin API must keep its session gate.
     expect(isPublicPath("/api/plugins/hosts")).toBe(true);
     expect(isPublicPath("/api/plugins/credentials")).toBe(true);
     expect(isPublicPath("/api/plugins/captures")).toBe(true);
+    expect(isPublicPath("/api/plugins/captures/pending")).toBe(true);
     expect(isPublicPath("/api/plugins")).toBe(false);
     expect(isPublicPath("/api/plugins/resolve")).toBe(false);
     expect(isPublicPath("/api/plugins/abc")).toBe(false);

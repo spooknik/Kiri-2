@@ -13,12 +13,15 @@ import fixture from "../../../../packages/source-sdk/test/fixtures/capture-norma
 import {
   captureDedupeKey,
   captureEntryForUrl,
+  filterBatchChapters,
   hasBackreference,
   looksLikeChallengePage,
   matchCapturePage,
+  nextBatchDelayMs,
   normalizeCaptureUrl,
   normalizeHostEntry,
   normalizeHostList,
+  sameCapturePage,
 } from "../../../../extension/capture.js";
 
 describe("normalizeCaptureUrl (extension mirror of the SDK)", () => {
@@ -149,5 +152,103 @@ describe("looksLikeChallengePage", () => {
         html: '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>',
       }),
     ).toBe(false);
+  });
+});
+
+describe("batch capture helpers", () => {
+  const hosts = normalizeHostList([
+    MANGAGO,
+    { ...MANGAGO, host: "mangago.me" },
+    {
+      host: "other.example",
+      pluginId: "other",
+      pluginName: "Other",
+      cookie: false,
+      capture: {
+        pages: [{ kind: "chapter", pattern: "^/ch/\\d+$" }],
+        normalize: {},
+      },
+    },
+  ]);
+  const entry = captureEntryForUrl("https://www.mangago.me/read-manga/mousetrap/", hosts);
+
+  it("keeps only same-plugin https chapter URLs, deduped and capped", () => {
+    const filtered = filterBatchChapters(
+      [
+        // Valid chapter
+        {
+          chapterId: "c1",
+          title: "Chapter 1",
+          number: 1,
+          url: "https://www.mangago.me/read-manga/mousetrap/mf/c001/pg-1/",
+        },
+        // Duplicate under another host/page spelling
+        {
+          chapterId: "c1-dup",
+          title: "Chapter 1 dup",
+          number: 1,
+          url: "https://mangago.me/read-manga/mousetrap/mf/c001/pg-3/",
+        },
+        // Series page (not chapter) — rejected
+        {
+          chapterId: "s",
+          title: "Series",
+          number: null,
+          url: "https://www.mangago.me/read-manga/mousetrap/",
+        },
+        // Different plugin — rejected
+        { chapterId: "o", title: "Other", number: 1, url: "https://other.example/ch/1" },
+        // Non-https / javascript — rejected
+        { chapterId: "j", title: "Bad", number: 1, url: "javascript:alert(1)" },
+        {
+          chapterId: "http",
+          title: "Insecure",
+          number: 2,
+          url: "http://www.mangago.me/read-manga/mousetrap/mf/c002/pg-1/",
+        },
+        // Second valid chapter
+        {
+          chapterId: "c2",
+          title: "Chapter 2",
+          number: 2,
+          url: "https://www.mangago.me/read-manga/mousetrap/mf/c002/pg-1/",
+        },
+      ],
+      entry,
+      hosts,
+      { limit: 1 },
+    );
+    expect(filtered).toEqual([
+      {
+        chapterId: "c1",
+        title: "Chapter 1",
+        number: 1,
+        url: "https://www.mangago.me/read-manga/mousetrap/mf/c001/pg-1/",
+        host: "www.mangago.me",
+      },
+    ]);
+  });
+
+  it("matches redirected chapter spellings with sameCapturePage", () => {
+    expect(
+      sameCapturePage(
+        "https://mangago.me/read-manga/mousetrap/mf/c053/pg-1/",
+        "https://www.mangago.me/read-manga/mousetrap/mf/c053/pg-2/#top",
+        entry?.capture?.normalize,
+      ),
+    ).toBe(true);
+    expect(
+      sameCapturePage(
+        "https://www.mangago.me/read-manga/mousetrap/mf/c052/pg-1/",
+        "https://www.mangago.me/read-manga/mousetrap/mf/c053/pg-1/",
+        entry?.capture?.normalize,
+      ),
+    ).toBe(false);
+  });
+
+  it("produces delays between 3.5s and 6.5s", () => {
+    expect(nextBatchDelayMs(() => 0)).toBe(3500);
+    expect(nextBatchDelayMs(() => 0.5)).toBe(5000);
+    expect(nextBatchDelayMs(() => 0.999)).toBe(6497);
   });
 });

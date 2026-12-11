@@ -44,6 +44,69 @@
         font-size: 0.76rem;
         flex-shrink: 0;
       }
+      button.danger {
+        background: var(--danger);
+        color: #fff;
+      }
+      button.danger:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--danger) 85%, #000);
+      }
+      .batch-card {
+        display: flex;
+        flex-direction: column;
+        gap: 0.45rem;
+        padding: 0.65rem 0.7rem;
+        border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--card-border));
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--primary-light) 45%, var(--card));
+        margin-bottom: 0.8rem;
+      }
+      .batch-card[hidden] {
+        display: none;
+      }
+      .batch-title {
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--foreground);
+      }
+      .batch-sub {
+        font-size: 0.72rem;
+        color: var(--muted-strong);
+        line-height: 1.35;
+      }
+      .batch-sub.ok {
+        color: var(--success);
+      }
+      .batch-sub.err {
+        color: var(--danger);
+      }
+      .batch-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+      }
+      .batch-select {
+        font-family: inherit;
+        font-size: 0.76rem;
+        padding: 0.35rem 0.45rem;
+        border: 1px solid var(--card-border);
+        border-radius: 8px;
+        background: var(--background);
+        color: var(--foreground);
+      }
+      .batch-progress {
+        height: 6px;
+        width: 100%;
+        border-radius: 999px;
+        background: var(--card-border);
+        overflow: hidden;
+      }
+      .batch-progress-fill {
+        height: 100%;
+        background: var(--primary);
+        transition: width 0.2s ease;
+      }
       .hosts-title {
         font-weight: 600;
         font-size: 0.82rem;
@@ -163,6 +226,8 @@
       </span>
       <button id="currentAction" class="small" disabled>Send cookies</button>
     </div>
+
+    <div id="batchCard" class="batch-card" hidden></div>
 
     <p class="hosts-title">Sites your plugins need</p>
     <div id="hostsList" class="hosts-list"></div>

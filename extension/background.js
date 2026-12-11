@@ -23,16 +23,21 @@ import {
   captureEntryForUrl,
   captureOrigins,
   cookieOrigins,
+  filterBatchChapters,
   looksLikeChallengePage,
   matchCapturePage,
+  nextBatchDelayMs,
   normalizeHostList,
   originsForEntry,
   pruneSentLog,
+  sameCapturePage,
 } from "./capture.js";
 import { buildCookieHeader, cfClearanceValue, matchKnownHost } from "./cookies.js";
 
 const ALARM_NAME = "kiri-refresh-hosts";
 const ALARM_PERIOD_MINUTES = 24 * 60;
+const BATCH_WATCHDOG_ALARM = "kiri-batch-watchdog";
+const BATCH_LOAD_TIMEOUT_MS = 45 * 1000;
 // Debounce: a granted host's cookies can change many times in a short
 // window (page loads, redirects); don't re-POST more than once per host in
 // this window unless cf_clearance itself changed (the value that actually
@@ -470,6 +475,273 @@ async function autoSend(details) {
   await sendPage(target, { auto: true, expectedHost: entry.host });
 }
 
+// ---------------------------------------------------------------------------
+// Guided batch capture (user-started sequential capture in one visible tab)
+// ---------------------------------------------------------------------------
+
+let batchTimer = null;
+
+function clearBatchTimer() {
+  if (batchTimer !== null) {
+    clearTimeout(batchTimer);
+    batchTimer = null;
+  }
+}
+
+async function getBatch() {
+  const { captureBatch = null } = await chrome.storage.session.get(["captureBatch"]);
+  return captureBatch;
+}
+
+async function setBatch(batch) {
+  if (batch) {
+    await chrome.storage.session.set({ captureBatch: batch });
+  } else {
+    await chrome.storage.session.remove(["captureBatch"]);
+  }
+  await updateBatchBadge(batch);
+}
+
+async function updateBatchBadge(batch) {
+  try {
+    if (!batch) {
+      await chrome.action.setBadgeText({ text: "" });
+      return;
+    }
+    const text = batch.total < 100 ? `${batch.completed}/${batch.total}` : String(batch.completed);
+    await chrome.action.setBadgeBackgroundColor({ color: "#6366f1" });
+    await chrome.action.setBadgeText({ text });
+  } catch {
+    // Badge updates are purely cosmetic.
+  }
+}
+
+async function recordBatchOutcome(host, outcome) {
+  await withStorageLock(async () => {
+    const { lastBatch = {} } = await chrome.storage.local.get(["lastBatch"]);
+    lastBatch[host] = { ...outcome, at: Date.now() };
+    await chrome.storage.local.set({ lastBatch });
+  });
+}
+
+async function stopBatch(reason, message = null) {
+  clearBatchTimer();
+  await chrome.alarms.clear(BATCH_WATCHDOG_ALARM).catch(() => {});
+  const batch = await getBatch();
+  if (!batch) return { ok: true, stopped: false };
+  await setBatch(null);
+  const finished = reason === "done";
+  await recordBatchOutcome(batch.host, {
+    ok: finished,
+    reason,
+    message,
+    seriesTitle: batch.seriesTitle,
+    completed: batch.completed,
+    total: batch.total,
+  });
+  return { ok: true, stopped: true, completed: batch.completed, total: batch.total, reason };
+}
+
+/** GET /api/plugins/captures/pending?url=… */
+async function fetchPendingChapters(rawUrl) {
+  const { instanceUrl, token } = await getSettings();
+  if (!instanceUrl) return { ok: false, reason: "no-instance-url" };
+  try {
+    const query = `?url=${encodeURIComponent(rawUrl)}`;
+    const response = await fetch(apiUrl(instanceUrl, `/api/plugins/captures/pending${query}`), {
+      headers: authHeaders(token),
+      signal: AbortSignal.timeout(HOSTS_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      return { ok: false, reason: `http-${response.status}` };
+    }
+    const data = await response.json().catch(() => null);
+    if (!data || typeof data !== "object") {
+      return { ok: false, reason: "invalid-response" };
+    }
+    return {
+      ok: true,
+      matched: Boolean(data.matched),
+      seriesId: typeof data.seriesId === "string" ? data.seriesId : null,
+      seriesTitle: typeof data.seriesTitle === "string" ? data.seriesTitle : null,
+      seriesUrl: typeof data.seriesUrl === "string" ? data.seriesUrl : null,
+      awaitingCount: typeof data.awaitingCount === "number" ? data.awaitingCount : 0,
+      capturedPendingCount:
+        typeof data.capturedPendingCount === "number" ? data.capturedPendingCount : 0,
+      chapters: Array.isArray(data.chapters) ? data.chapters : [],
+    };
+  } catch (error) {
+    return { ok: false, reason: error?.message || "network-error" };
+  }
+}
+
+async function openNextChapter(tabId, tabUrl) {
+  const hosts = await loadHosts();
+  const entry = captureEntryForUrl(tabUrl, hosts);
+  if (!entry) return { ok: false, reason: "not-a-capture-page" };
+  const pending = await fetchPendingChapters(tabUrl);
+  if (!pending.ok) return pending;
+  const chapters = filterBatchChapters(pending.chapters, entry, hosts, { limit: 1 });
+  const next = chapters[0];
+  if (!next) return { ok: false, reason: "no-pending" };
+  if (!(await chrome.permissions.contains({ origins: captureOrigins(next.host) }))) {
+    return { ok: false, reason: "not-granted", host: next.host };
+  }
+  await chrome.tabs.update(tabId, { url: next.url });
+  return { ok: true, chapter: next };
+}
+
+async function navigateBatchNext(initialTabUrl = null) {
+  clearBatchTimer();
+  const batch = await getBatch();
+  if (!batch) return;
+  if (batch.queue.length === 0) {
+    await stopBatch("done");
+    return;
+  }
+
+  const [next, ...rest] = batch.queue;
+  const hosts = await loadHosts();
+  const targetEntry = captureEntryForUrl(next.url, hosts);
+  if (!targetEntry || targetEntry.pluginId !== batch.pluginId) {
+    await stopBatch("not-a-capture-page", "Next chapter URL is not allowed for this plugin.");
+    return;
+  }
+  if (!(await chrome.permissions.contains({ origins: captureOrigins(targetEntry.host) }))) {
+    await stopBatch("not-granted", `Grant ${targetEntry.host} in the popup first.`);
+    return;
+  }
+
+  const updated = {
+    ...batch,
+    queue: rest,
+    current: next,
+    phase: "loading",
+    startedStepAt: Date.now(),
+    nextStepAt: null,
+  };
+  await setBatch(updated);
+
+  // If the tab is already sitting on the first queued chapter, capture it directly.
+  if (initialTabUrl && sameCapturePage(initialTabUrl, next.url, targetEntry.capture.normalize)) {
+    await handleBatchCaptured(batch.tabId, { tabId: batch.tabId, frameIds: [0] }, targetEntry);
+    return;
+  }
+
+  try {
+    await chrome.tabs.update(batch.tabId, { url: next.url });
+  } catch {
+    await stopBatch("tab-closed", "Stopped — the tab was closed.");
+  }
+}
+
+async function handleBatchCaptured(tabId, target, entry) {
+  const result = await sendPage(target, {
+    auto: false,
+    force: false,
+    expectedHost: entry.host,
+  });
+
+  const batch = await getBatch();
+  if (!batch || batch.tabId !== tabId || batch.phase !== "loading") return;
+
+  if (result.reason === "challenge") {
+    await stopBatch(
+      "challenge",
+      "Stopped — Cloudflare check detected. Complete it in the tab, then start again.",
+    );
+    return;
+  }
+  if (!result.ok) {
+    await stopBatch(result.reason || "failed");
+    return;
+  }
+
+  const completed = batch.completed + 1;
+  if (batch.queue.length === 0) {
+    await setBatch({ ...batch, completed });
+    await stopBatch("done");
+    return;
+  }
+
+  const delay = nextBatchDelayMs();
+  const waiting = {
+    ...batch,
+    completed,
+    phase: "waiting",
+    startedStepAt: Date.now(),
+    nextStepAt: Date.now() + delay,
+  };
+  await setBatch(waiting);
+  clearBatchTimer();
+  batchTimer = setTimeout(() => {
+    void navigateBatchNext();
+  }, delay);
+}
+
+async function startBatch({ tabId, tabUrl, limit = 0 }) {
+  if (await getBatch()) {
+    return { ok: false, reason: "already-running" };
+  }
+  const hosts = await loadHosts();
+  const entry = captureEntryForUrl(tabUrl, hosts);
+  if (!entry) return { ok: false, reason: "not-a-capture-page" };
+  if (!(await chrome.permissions.contains({ origins: captureOrigins(entry.host) }))) {
+    return { ok: false, reason: "not-granted", host: entry.host };
+  }
+
+  const pending = await fetchPendingChapters(tabUrl);
+  if (!pending.ok) return pending;
+  if (!pending.matched) return { ok: false, reason: "not-matched" };
+
+  const candidates = filterBatchChapters(pending.chapters, entry, hosts, {
+    limit: Number.isInteger(limit) && limit > 0 ? limit : 0,
+  });
+  // Ensure every host we might navigate to is already granted.
+  const uniqueHosts = [...new Set(candidates.map((ch) => ch.host))];
+  for (const host of uniqueHosts) {
+    if (!(await chrome.permissions.contains({ origins: captureOrigins(host) }))) {
+      return { ok: false, reason: "not-granted", host };
+    }
+  }
+  if (candidates.length === 0) return { ok: false, reason: "no-pending" };
+
+  const batch = {
+    tabId,
+    host: entry.host,
+    pluginId: entry.pluginId,
+    seriesId: pending.seriesId,
+    seriesTitle: pending.seriesTitle || entry.pluginName,
+    queue: candidates,
+    total: candidates.length,
+    completed: 0,
+    phase: "waiting",
+    current: null,
+    startedStepAt: Date.now(),
+    nextStepAt: null,
+  };
+  await setBatch(batch);
+  await chrome.alarms.create(BATCH_WATCHDOG_ALARM, { periodInMinutes: 1 });
+  void navigateBatchNext(tabUrl);
+  return { ok: true, total: batch.total, seriesTitle: batch.seriesTitle };
+}
+
+async function checkBatchWatchdog() {
+  const batch = await getBatch();
+  if (!batch) {
+    await chrome.alarms.clear(BATCH_WATCHDOG_ALARM).catch(() => {});
+    return;
+  }
+  const now = Date.now();
+  if (batch.phase === "waiting" && batch.nextStepAt && now >= batch.nextStepAt) {
+    await navigateBatchNext();
+    return;
+  }
+  if (batch.phase === "loading" && now - batch.startedStepAt > BATCH_LOAD_TIMEOUT_MS) {
+    await stopBatch("timeout", "Stopped — page took too long to finish loading.");
+  }
+}
+
 /** Remembers a prerendered capture page; nothing is read until the user opens it. */
 function rememberPrerender(documentId) {
   return withStorageLock(async () => {
@@ -523,6 +795,33 @@ async function onNavigationCompleted(details) {
   // Main frame of a visible tab only — cached/unloading documents aren't new loads.
   if (details.frameId !== 0) return;
   if (details.documentLifecycle && details.documentLifecycle !== "active") return;
+
+  // If a user-started batch capture owns this tab, hand the navigation to it.
+  const batch = await getBatch();
+  if (batch && batch.tabId === details.tabId) {
+    const hosts = await loadHosts();
+    const targetEntry = captureEntryForUrl(details.url, hosts);
+    const matchesCurrent =
+      batch.current &&
+      targetEntry &&
+      targetEntry.pluginId === batch.pluginId &&
+      sameCapturePage(details.url, batch.current.url, targetEntry.capture.normalize);
+
+    if (batch.phase === "loading" && matchesCurrent) {
+      const target = details.documentId
+        ? { tabId: details.tabId, documentIds: [details.documentId] }
+        : { tabId: details.tabId, frameIds: [0] };
+      await handleBatchCaptured(details.tabId, target, targetEntry);
+      return;
+    }
+    // Ignore secondary loads of the chapter we just finished during the pause;
+    // any navigation elsewhere means the user took control of the tab.
+    if (batch.phase === "waiting" && matchesCurrent) {
+      return;
+    }
+    await stopBatch("navigated-away", "Stopped — tab navigated to a different page.");
+  }
+
   await autoSend(details);
 }
 
@@ -550,7 +849,18 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_NAME) {
     void refreshAndCaptureGranted();
+  } else if (alarm.name === BATCH_WATCHDOG_ALARM) {
+    void checkBatchWatchdog();
   }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void (async () => {
+    const batch = await getBatch();
+    if (batch && batch.tabId === tabId) {
+      await stopBatch("tab-closed", "Stopped — the tab was closed.");
+    }
+  })();
 });
 
 // A cookie for a granted host changed (new value, or a fresh cf_clearance
@@ -626,6 +936,46 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "kiri-pending") {
+    if (typeof message.url !== "string" || !message.url) {
+      sendResponse({ ok: false, reason: "no-page" });
+      return false;
+    }
+    fetchPendingChapters(message.url)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, reason: error?.message || "internal-error" }));
+    return true;
+  }
+
+  if (message.type === "kiri-open-next") {
+    if (!Number.isInteger(message.tabId) || typeof message.url !== "string") {
+      sendResponse({ ok: false, reason: "no-page" });
+      return false;
+    }
+    openNextChapter(message.tabId, message.url)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, reason: error?.message || "internal-error" }));
+    return true;
+  }
+
+  if (message.type === "kiri-batch-start") {
+    if (!Number.isInteger(message.tabId) || typeof message.url !== "string") {
+      sendResponse({ ok: false, reason: "no-page" });
+      return false;
+    }
+    startBatch({ tabId: message.tabId, tabUrl: message.url, limit: message.limit })
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, reason: error?.message || "internal-error" }));
+    return true;
+  }
+
+  if (message.type === "kiri-batch-stop") {
+    stopBatch("user-stopped", "Stopped.")
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, reason: error?.message || "internal-error" }));
+    return true;
+  }
+
   if (message.type === "kiri-status") {
     (async () => {
       const {
@@ -633,6 +983,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         token,
         lastCapture = {},
         lastPage = {},
+        lastBatch = {},
         captureAuto = {},
         captureStopped = {},
       } = await chrome.storage.local.get([
@@ -640,9 +991,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         "token",
         "lastCapture",
         "lastPage",
+        "lastBatch",
         "captureAuto",
         "captureStopped",
       ]);
+      const batch = await getBatch();
       const hosts = await loadHosts();
       const granted = await grantedHostsOf(hosts);
       sendResponse({
@@ -652,6 +1005,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         granted,
         lastCapture,
         lastPage,
+        lastBatch,
+        batch,
         captureAuto,
         captureStopped,
       });

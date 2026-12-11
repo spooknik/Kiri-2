@@ -99,12 +99,13 @@ describe("scheduleCaptureSync", () => {
   it("never waits longer than the cap after the first capture", async () => {
     const start = Date.now();
     scheduleCaptureSync(target, start);
-    // Keep clicking every 10 s: the quiet period never comes.
-    for (let elapsed = 10_000; elapsed < CAPTURE_SYNC_MAX_WAIT_MS; elapsed += 10_000) {
-      await vi.advanceTimersByTimeAsync(10_000);
+    // Keep clicking faster than the debounce: the quiet period never comes.
+    const step = Math.floor(CAPTURE_SYNC_DEBOUNCE_MS / 2);
+    for (let elapsed = step; elapsed < CAPTURE_SYNC_MAX_WAIT_MS; elapsed += step) {
+      await vi.advanceTimersByTimeAsync(step);
       scheduleCaptureSync(target, start + elapsed);
     }
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(step);
     expect(enqueueJob).toHaveBeenCalledTimes(1);
   });
 

@@ -15,20 +15,53 @@ export interface JobStatusStripProps {
 }
 
 /**
- * Shows a series' queued/running jobs with progress + cancel, and recently
- * failed jobs with their error — dismissible locally (there's no
- * server-side "dismiss", it's purely a client-side hide) since a failed job
- * otherwise stays in the list forever.
+ * Pick which jobs to render in the status strip:
+ * - Every active (`QUEUED` / `RUNNING`) job, unless dismissed.
+ * - At most one `FAILED` job per `kind`, and only if it is the newest
+ *   non-cancelled job of that kind (so older failures clear once a newer run
+ *   queues, runs, or succeeds, and repeated failures don't stack).
+ * - Never `NEEDS_CAPTURE`: capture mode surfaces that as a call to action in
+ *   `SourceSection`, not as a red failure banner.
+ */
+export function visibleStatusJobs(
+  jobs: readonly JobView[],
+  dismissed: ReadonlySet<string> = new Set(),
+): JobView[] {
+  const latestByKind = new Map<JobView["kind"], { job: JobView; at: number }>();
+  for (const job of jobs) {
+    if (job.status === "CANCELLED") continue;
+    const at = Date.parse(job.createdAt);
+    const ts = Number.isFinite(at) ? at : 0;
+    const current = latestByKind.get(job.kind);
+    if (!current || ts > current.at) {
+      latestByKind.set(job.kind, { job, at: ts });
+    }
+  }
+
+  const latestFailedIds = new Set<string>();
+  for (const { job } of latestByKind.values()) {
+    if (job.status === "FAILED" && job.errorCode !== "NEEDS_CAPTURE") {
+      latestFailedIds.add(job.id);
+    }
+  }
+
+  return jobs.filter((job) => {
+    if (dismissed.has(job.id)) return false;
+    if (job.status === "QUEUED" || job.status === "RUNNING") return true;
+    return latestFailedIds.has(job.id);
+  });
+}
+
+/**
+ * Shows a series' queued/running jobs with progress + cancel, and the latest
+ * unsuperseded failed job per kind — dismissible locally (there's no
+ * server-side "dismiss", it's purely a client-side hide).
  */
 export function JobStatusStrip({ jobs, className }: JobStatusStripProps) {
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const cancelJob = useCancelJob();
 
-  const visible = jobs.filter(
-    (job) =>
-      (job.status === "QUEUED" || job.status === "RUNNING" || job.status === "FAILED") &&
-      !dismissed.has(job.id),
-  );
+  const visible = visibleStatusJobs(jobs, dismissed);
 
   if (visible.length === 0) return null;
 

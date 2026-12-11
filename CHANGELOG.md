@@ -4,6 +4,16 @@ All notable changes to Kiri are documented here. Kiri 2.0 is a ground-up
 rewrite of Kiri 1.x (`readingtracker`) in a new repository — see "Breaking vs
 1.x" below before treating this as an upgrade.
 
+## 2.0.0-alpha.9 (2026-12-11)
+
+### Capture Mode
+
+- Fixed `sourceCaptureView` and `GET /api/plugins/captures/pending` to include
+  `FAILED` chapters (not only `PENDING`) when their capture HTML is missing, so
+  chapters that failed from a transient CDN error or plugin reinstall are
+  offered again in both the Source card and the Browser Bridge's **Auto-capture**
+  queue.
+
 ## 2.0.0-alpha.8 (2026-12-11)
 
 ### Capture Mode & UI
